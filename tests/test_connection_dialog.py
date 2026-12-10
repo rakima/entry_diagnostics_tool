@@ -2,12 +2,42 @@ from datetime import UTC, datetime
 
 import pytest
 
-from entry_diagnostics_tool.connection_dialog import clock_periods, connection_service
+from entry_diagnostics_tool.connection_dialog import (
+    clock_periods,
+    connection_service,
+    saved_connection_service,
+)
+from entry_diagnostics_tool.connection_preferences import save_preferences
 from entry_diagnostics_tool.model import DataError
 from entry_diagnostics_tool.mt5_source import normalize
 from entry_diagnostics_tool.storage import History
 
 CLOCK = "2026-11-01T00:00:00Z,2027-01-01T00:00:00Z,0"
+
+
+def test_saved_connection_can_start_only_with_valid_settings(settings, tmp_path):
+    path = tmp_path / "connection.json"
+    history = History(tmp_path / "history.sqlite3")
+    terminal = tmp_path / "terminal64.exe"
+    assert saved_connection_service(path, settings, history) is None
+    save_preferences(
+        path,
+        {
+            "terminal": str(terminal),
+            "account": "123",
+            "server": "fixture",
+            "USTEC": "USTEC",
+            "JP225": "JP225",
+        },
+        CLOCK,
+    )
+    with pytest.raises(ValueError, match="terminal64"):
+        saved_connection_service(path, settings, history)
+    terminal.touch()
+    service = saved_connection_service(path, settings, history)
+    assert service.source.terminal == terminal
+    assert service.source.identity == (123, "fixture")
+    assert not history.path.exists()
 
 
 def test_gui_values_make_read_only_service_without_connecting(settings, tmp_path):

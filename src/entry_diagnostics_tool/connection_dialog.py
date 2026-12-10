@@ -56,6 +56,13 @@ def connection_service(values, clock_text, settings, history):
     return DiagnosticService(source, replace(settings, symbols=symbols), history)
 
 
+def saved_connection_service(path, settings, history):
+    saved = load_preferences(path)
+    if not saved:
+        return None
+    return connection_service(saved, saved["clock"], settings, history)
+
+
 class ConnectionDialog:
     def __init__(self, root, settings, history, on_connect):
         path = preferences_path()

@@ -10,7 +10,8 @@ from tkinter import ttk
 from zoneinfo import ZoneInfo
 
 from .config import load_settings
-from .connection_dialog import ConnectionDialog
+from .connection_dialog import ConnectionDialog, saved_connection_service
+from .connection_preferences import preferences_path
 from .csv_source import CSVSource, timestamp
 from .mt5_source import ClockPeriod, MT5Source
 from .service import DiagnosticService
@@ -124,7 +125,7 @@ class Dashboard:
         root.protocol("WM_DELETE_WINDOW", self.close)
         root.after(
             0,
-            self.configure_connection
+            self.start_saved_connection
             if service is None
             else lambda: self.refresh(True),
         )
@@ -153,6 +154,20 @@ class Dashboard:
     def poll(self):
         self.refresh(False)
         self.root.after(5000, self.poll)
+
+    def start_saved_connection(self):
+        try:
+            service = saved_connection_service(
+                preferences_path(), self.settings, self.history
+            )
+        except (OSError, ValueError):
+            self.configure_connection()
+            self.connection.error.set("保存済みの設定を確認し、接続してください。")
+            return
+        if service is None:
+            self.configure_connection()
+        else:
+            self.activate_connection(service)
 
     def configure_connection(self):
         if self.connection is not None or self.pending is not None:
