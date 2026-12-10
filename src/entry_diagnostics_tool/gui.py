@@ -74,7 +74,8 @@ class Dashboard:
         self.has_diagnosis = False
         self.active_warnings = set()
         root.title("MT5 エントリー診断")
-        root.geometry("1110x820")
+        max_width, max_height = root.maxsize()
+        root.geometry(f"{min(1440, max_width)}x{min(960, max_height)}")
         root.minsize(720, 475)
         header = ttk.Frame(root, padding=12)
         header.pack(fill="x")

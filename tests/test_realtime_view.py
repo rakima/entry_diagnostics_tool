@@ -137,6 +137,9 @@ def test_realtime_canvas_and_details_stay_synchronized(
     view = Dashboard(tk_root, service)
     monkeypatch.setattr(view, "refresh", lambda _manual: None)
     tk_root.update()
+    max_width, max_height = tk_root.maxsize()
+    assert tk_root.winfo_width() == min(1440, max_width)
+    assert tk_root.winfo_height() == min(960, max_height)
     assert view.tabs.tab(0, "text") == "リアルタイム診断"
     assert view.tabs.tab(1, "text") == "診断詳細"
     assert view.tabs.tab(2, "text") == "設定"
