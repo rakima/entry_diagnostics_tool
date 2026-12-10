@@ -56,8 +56,6 @@ def direction_text(direction):
             f"  {part.points:.1f}/{part.maximum:.1f}  {part.criterion}  [{part.observed}]"
             for part in item.evidence
         )
-    if direction.warnings:
-        lines.extend(("", "警告", *(f"  {warning}" for warning in direction.warnings)))
     return "\n".join(lines)
 
 
@@ -72,6 +70,7 @@ class Dashboard:
         self.history = history
         self.connection = None
         self.has_diagnosis = False
+        self.active_warnings = set()
         root.title("MT5 エントリー診断")
         root.geometry("1110x710")
         root.minsize(720, 475)
@@ -122,6 +121,15 @@ class Dashboard:
             view.pack(fill="both", expand=True)
             panes.add(pane, weight=1)
             self.views.append(view)
+        log_frame = ttk.LabelFrame(root, text="更新ログ", padding=6)
+        log_frame.pack(fill="x", padx=12, pady=(0, 12))
+        self.logs = tk.Text(log_frame, height=6, wrap="word", state="disabled")
+        log_scroll = ttk.Scrollbar(
+            log_frame, orient="vertical", command=self.logs.yview
+        )
+        self.logs.configure(yscrollcommand=log_scroll.set)
+        log_scroll.pack(side="right", fill="y")
+        self.logs.pack(fill="x", expand=True)
         root.protocol("WM_DELETE_WINDOW", self.close)
         root.after(
             0,
@@ -132,10 +140,22 @@ class Dashboard:
         root.after(5000, self.poll)
 
     def set_text(self, view, value):
+        if view.get("1.0", "end-1c") == value:
+            return
+        position = view.yview()[0] if value else 0
         view.configure(state="normal")
         view.delete("1.0", "end")
         view.insert("1.0", value)
         view.configure(state="disabled")
+        view.yview_moveto(position)
+
+    def append_log(self, message):
+        self.logs.configure(state="normal")
+        self.logs.insert("end", message + "\n")
+        if int(self.logs.index("end-1c").split(".")[0]) > 300:
+            self.logs.delete("1.0", "101.0")
+        self.logs.configure(state="disabled")
+        self.logs.see("end")
 
     def switch(self, _event):
         if self.service is None:
@@ -146,6 +166,7 @@ class Dashboard:
 
     def clear_diagnosis(self, message):
         self.has_diagnosis = False
+        self.active_warnings.clear()
         self.update_notice.set("")
         self.summary.set(message)
         for view in self.views:
@@ -213,6 +234,7 @@ class Dashboard:
                 "診断更新失敗 type=%s", type(error).__name__
             )
             reason = "診断更新に失敗しました。実行ログを確認してください"
+            self.append_log(reason)
             if self.has_diagnosis:
                 self.update_notice.set(f"{reason}。以下は前回の診断です")
             else:
@@ -224,13 +246,25 @@ class Dashboard:
 
     def render_update(self, update):
         result = update.result
+        warnings = list(result.warnings)
+        for direction in (result.buy, result.sell):
+            warnings.extend(
+                f"{direction.side}  {warning}"
+                for warning in direction.warnings
+                if warning not in result.warnings
+            )
+        if update.storage_warning:
+            warnings.append(update.storage_warning)
+        for warning in dict.fromkeys(warnings):
+            if warning not in self.active_warnings:
+                self.append_log(
+                    f"{local_time(result.at)}  {result.broker_symbol}  {warning}"
+                )
+        self.active_warnings = set(warnings)
         has_details = bool(result.buy.components or result.sell.components)
         if self.has_diagnosis and not has_details:
-            reason = " / ".join(result.warnings)
-            storage = f" / {update.storage_warning}" if update.storage_warning else ""
             self.update_notice.set(
-                f"最新の診断不可 {local_time(result.at)}  {reason}{storage}\n"
-                "以下の気配値・スコア・根拠は前回の診断です"
+                f"最新の診断不可 {local_time(result.at)}  前回の診断を表示中（理由は下部ログ）"
             )
             return
         self.has_diagnosis = has_details

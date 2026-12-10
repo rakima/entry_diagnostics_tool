@@ -17,10 +17,13 @@ class Display:
 def dashboard():
     view = Dashboard.__new__(Dashboard)
     view.has_diagnosis = False
+    view.active_warnings = set()
     view.summary = Display()
     view.update_notice = Display()
     view.views = [Display(), Display()]
     view.set_text = lambda panel, value: panel.set(value)
+    view.logs = []
+    view.append_log = view.logs.append
     return view
 
 
@@ -39,8 +42,11 @@ def test_refresh_error_keeps_previous_details_until_recovery(market, settings):
     assert view.summary.value == previous
     assert tuple(panel.value for panel in view.views) == panels
     assert "最新の診断不可" in view.update_notice.value
-    assert "気配値が古い" in view.update_notice.value
+    assert "気配値が古い" in view.logs[-1]
     assert "前回の診断" in view.update_notice.value
+    count = len(view.logs)
+    view.render_update(Update(failure, 2, None))
+    assert len(view.logs) == count
 
     view.render_update(Update(replace(result, at=failed_at), 3, None))
     assert view.update_notice.value == ""
@@ -56,4 +62,5 @@ def test_clearing_diagnosis_prevents_displaying_other_symbol_details(market, set
     view.render_update(Update(failure, 2, None))
     assert view.update_notice.value == ""
     assert "JP225" in view.summary.value
-    assert all("気配値なし" in panel.value for panel in view.views)
+    assert all("トレンド" not in panel.value for panel in view.views)
+    assert "気配値なし" in view.logs[-1]
