@@ -10,19 +10,15 @@ from tkinter import ttk
 from zoneinfo import ZoneInfo
 
 from .config import load_settings
-from .connection_dialog import ConnectionDialog, saved_connection_service
+from .connection_dialog import ConnectionForm, saved_connection_service
 from .connection_preferences import preferences_path
 from .csv_source import CSVSource, timestamp
 from .mt5_source import ClockPeriod, MT5Source
+from .realtime_view import STATUS, RealtimeView, ScrollPane, price, ratio
 from .service import DiagnosticService
 from .storage import History
 
 JST = ZoneInfo("Asia/Tokyo")
-STATUS = {"ok": "診断済み", "warning": "注意あり", "unavailable": "診断不可"}
-
-
-def price(value):
-    return "―" if value is None else f"{value:.10g}"
 
 
 def local_time(value):
@@ -33,17 +29,20 @@ def direction_text(direction):
     score = (
         f"{direction.score} / 100  {direction.grade}"
         if direction.score is not None
-        else "診断不可"
+        else "― / 100"
     )
     lines = [
         score,
         f"状態  {STATUS[direction.status]}",
         f"エントリー  {price(direction.entry)}    SL  {price(direction.stop)}",
     ]
+    if not direction.targets:
+        lines.append("TP ―    RR ―")
     for index, target in enumerate(direction.targets):
         label = "主要TP" if index == 0 else f"代替TP {index}"
+        break_even = "―" if target.break_even is None else f"{target.break_even:.1%}"
         lines.append(
-            f"{label}  {price(target.price)}    RR {target.rr:.2f}    理論損益分岐 {target.break_even:.1%}"
+            f"{label}  {price(target.price)}    RR {ratio(target.rr)}    理論損益分岐 {break_even}"
         )
         if target.obstacles:
             levels = ", ".join(price(level) for level in target.obstacles)
@@ -55,6 +54,10 @@ def direction_text(direction):
         lines.extend(
             f"  {part.points:.1f}/{part.maximum:.1f}  {part.criterion}  [{part.observed}]"
             for part in item.evidence
+        )
+    if direction.warnings:
+        lines.extend(
+            ("", "警告・注意事項", *(f"  {warning}" for warning in direction.warnings))
         )
     return "\n".join(lines)
 
@@ -68,11 +71,11 @@ class Dashboard:
         self.generation = 0
         self.settings = settings
         self.history = history
-        self.connection = None
         self.has_diagnosis = False
         self.active_warnings = set()
         root.title("MT5 エントリー診断")
-        root.geometry("1110x710")
+        max_width, max_height = root.maxsize()
+        root.geometry(f"{min(1440, max_width)}x{min(960, max_height)}")
         root.minsize(720, 475)
         header = ttk.Frame(root, padding=12)
         header.pack(fill="x")
@@ -98,16 +101,31 @@ class Dashboard:
             self.setup.pack(side="left", padx=8)
         if service is None:
             self.button.state(["disabled"])
-        ttk.Label(header, text="スコアは条件適合度").pack(side="right")
         self.summary = tk.StringVar(
-            value="診断待ち" if service else "MT5接続設定を入力してください"
+            value="データ未取得"
+            if service
+            else "データ未取得  MT5接続設定を入力してください"
         )
         self.update_notice = tk.StringVar()
         ttk.Label(root, textvariable=self.update_notice, padding=(12, 0)).pack(fill="x")
         ttk.Label(root, textvariable=self.summary, padding=(12, 0, 12, 8)).pack(
             fill="x"
         )
-        panes = ttk.Panedwindow(root, orient="horizontal")
+        self.tabs = ttk.Notebook(root)
+        self.tabs.pack(fill="both", expand=True, padx=12, pady=(0, 12))
+        self.realtime = RealtimeView(self.tabs)
+        self.tabs.add(self.realtime, text="リアルタイム診断")
+        details = ttk.Frame(self.tabs)
+        self.tabs.add(details, text="診断詳細")
+        self.settings_tab = ScrollPane(self.tabs)
+        self.tabs.add(self.settings_tab, text="設定")
+        self.connection_form = None
+        if settings is not None:
+            self.connection_form = ConnectionForm(
+                self.settings_tab.content, settings, history, self.activate_connection
+            )
+            self.connection_form.pack(fill="x")
+        panes = ttk.Panedwindow(details, orient="horizontal")
         panes.pack(fill="both", expand=True, padx=12, pady=(0, 12))
         self.views = []
         for name in ("BUY", "SELL"):
@@ -121,7 +139,7 @@ class Dashboard:
             view.pack(fill="both", expand=True)
             panes.add(pane, weight=1)
             self.views.append(view)
-        log_frame = ttk.LabelFrame(root, text="更新ログ", padding=6)
+        log_frame = ttk.LabelFrame(details, text="更新ログ", padding=6)
         log_frame.pack(fill="x", padx=12, pady=(0, 12))
         self.logs = tk.Text(log_frame, height=6, wrap="word", state="disabled")
         log_scroll = ttk.Scrollbar(
@@ -168,7 +186,9 @@ class Dashboard:
         self.has_diagnosis = False
         self.active_warnings.clear()
         self.update_notice.set("")
-        self.summary.set(message)
+        self.summary.set(f"データ未取得  {message}")
+        self.realtime.show(None, ())
+        self.realtime.canvas.yview_moveto(0)
         for view in self.views:
             self.set_text(view, "")
 
@@ -183,7 +203,7 @@ class Dashboard:
             )
         except (OSError, ValueError):
             self.configure_connection()
-            self.connection.error.set("保存済みの設定を確認し、接続してください。")
+            self.connection_form.error.set("保存済みの設定を確認し、接続してください。")
             return
         if service is None:
             self.configure_connection()
@@ -191,32 +211,22 @@ class Dashboard:
             self.activate_connection(service)
 
     def configure_connection(self):
-        if self.connection is not None or self.pending is not None:
-            return
-        self.connection = ConnectionDialog(
-            self.root, self.settings, self.history, self.activate_connection
-        )
-        self.connection.window.bind("<Destroy>", self.connection_closed)
-
-    def connection_closed(self, event):
-        if self.connection is not None and event.widget == self.connection.window:
-            self.connection = None
+        self.tabs.select(self.settings_tab)
 
     def activate_connection(self, service):
         self.service = service
+        self.tabs.select(0)
         self.clear_diagnosis("MT5に接続して診断中")
         self.refresh(True)
 
     def refresh(self, manual):
-        if (
-            self.service is None
-            or self.pending is not None
-            or self.connection is not None
-        ):
+        if self.service is None or self.pending is not None:
             return
         symbol = "JP225" if self.symbol.get() == "JP225" else "USTEC"
         self.pending = self.executor.submit(self.service.update, symbol, manual=manual)
         self.button.state(["disabled"])
+        if self.connection_form is not None:
+            self.connection_form.connect_button.state(["disabled"])
         self.root.after(50, self.finish, self.generation)
 
     def finish(self, generation):
@@ -225,6 +235,8 @@ class Dashboard:
             return
         completed, self.pending = self.pending, None
         self.button.state(["!disabled"])
+        if self.connection_form is not None:
+            self.connection_form.connect_button.state(["!disabled"])
         if generation != self.generation:
             self.refresh(True)
             return
@@ -239,6 +251,7 @@ class Dashboard:
                 self.update_notice.set(f"{reason}。以下は前回の診断です")
             else:
                 self.summary.set(reason)
+            self.realtime.show_warnings((reason,))
             return
         update = completed.result()
         if update is not None:
@@ -264,8 +277,9 @@ class Dashboard:
         has_details = bool(result.buy.components or result.sell.components)
         if self.has_diagnosis and not has_details:
             self.update_notice.set(
-                f"最新の診断不可 {local_time(result.at)}  前回の診断を表示中（理由は下部ログ）"
+                f"最新の診断不可 {local_time(result.at)}  前回の診断を表示中"
             )
+            self.realtime.show_warnings(warnings)
             return
         self.has_diagnosis = has_details
         self.update_notice.set(
@@ -281,13 +295,18 @@ class Dashboard:
             f"{frame} {local_time(instant)}"
             for frame, instant in result.closed_at.items()
         )
-        history = update.storage_warning or f"履歴 #{update.record_id}"
+        history = (
+            f"履歴 #{update.record_id}"
+            if update.record_id is not None
+            else "履歴未保存"
+        )
         self.summary.set(
             f"{result.broker_symbol}  {current}  {STATUS[result.status]}  {history}\n"
             f"診断 {local_time(result.at)}    確定足 {bars or '―'}"
         )
         for view, direction in zip(self.views, (result.buy, result.sell)):
             self.set_text(view, direction_text(direction))
+        self.realtime.show(result, warnings)
 
     def close(self):
         self.executor.shutdown(wait=False, cancel_futures=True)
@@ -353,5 +372,10 @@ def main():
     if market is None:
         Dashboard(root, settings=settings, history=history)
     else:
-        Dashboard(root, DiagnosticService(market, settings, history))
+        Dashboard(
+            root,
+            DiagnosticService(market, settings, history),
+            settings=settings,
+            history=history,
+        )
     root.mainloop()

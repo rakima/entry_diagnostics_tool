@@ -1,5 +1,6 @@
 from dataclasses import replace
 from datetime import timedelta
+from types import SimpleNamespace
 
 from entry_diagnostics_tool.engine import diagnose, unavailable
 from entry_diagnostics_tool.gui import Dashboard
@@ -24,6 +25,11 @@ def dashboard():
     view.set_text = lambda panel, value: panel.set(value)
     view.logs = []
     view.append_log = view.logs.append
+    view.realtime = SimpleNamespace(
+        show=lambda *_: None,
+        show_warnings=lambda *_: None,
+        canvas=SimpleNamespace(yview_moveto=lambda *_: None),
+    )
     return view
 
 
