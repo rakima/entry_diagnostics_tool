@@ -1,0 +1,46 @@
+[scoring]
+weights = [20, 20, 15, 25, 20]
+ema_periods = [20, 50, 200]
+warmup = 400
+atr_period = 14
+rsi_period = 14
+slope_bars = 5
+slope_atr = 0.25
+pivot_radius = 2
+structure_bars = 65
+zone_atr = 0.30
+pullback_min = 0.25
+pullback_max = 0.75
+touch_atr = 0.5
+chase_atr = 0.75
+stop_buffer_atr = 0.25
+stop_min_atr = 0.75
+stop_max_atr = 3.0
+target_max_atr = 5.0
+target_buffer_atr = 0.1
+target_count = 3
+rr_full = 2.0
+strong_obstacle = 0.65
+obstructed_cap = 0.4
+spread_max_atr = 0.25
+volatility_min_ratio = 0.6
+volatility_max_ratio = 1.8
+shock_atr = 2.5
+rsi_buy = [45, 70]
+rsi_sell = [30, 55]
+quote_age_seconds = 30
+bar_delay_seconds = 90
+
+[symbols.USTEC]
+broker_symbol = "US100"
+timezone = "America/New_York"
+preferred_start = "09:30"
+preferred_end = "16:00"
+extra_cost = 0.0
+
+[symbols.JP225]
+broker_symbol = "JP225"
+timezone = "Asia/Tokyo"
+preferred_start = "09:00"
+preferred_end = "15:30"
+extra_cost = 0.0

@@ -1,0 +1,238 @@
+import argparse
+import logging
+import os
+import tkinter as tk
+import tomllib
+from concurrent.futures import ThreadPoolExecutor
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
+from tkinter import ttk
+from zoneinfo import ZoneInfo
+
+from .config import load_settings
+from .csv_source import CSVSource, timestamp
+from .mt5_source import ClockPeriod, MT5Source
+from .service import DiagnosticService
+from .storage import History
+
+JST = ZoneInfo("Asia/Tokyo")
+STATUS = {"ok": "診断済み", "warning": "注意あり", "unavailable": "診断不可"}
+
+
+def price(value):
+    return "―" if value is None else f"{value:.10g}"
+
+
+def local_time(value):
+    return value.astimezone(JST).strftime("%Y-%m-%d %H:%M:%S JST")
+
+
+def direction_text(direction):
+    score = (
+        f"{direction.score} / 100  {direction.grade}"
+        if direction.score is not None
+        else "診断不可"
+    )
+    lines = [
+        score,
+        f"状態  {STATUS[direction.status]}",
+        f"エントリー  {price(direction.entry)}    SL  {price(direction.stop)}",
+    ]
+    for index, target in enumerate(direction.targets):
+        label = "主要TP" if index == 0 else f"代替TP {index}"
+        lines.append(
+            f"{label}  {price(target.price)}    RR {target.rr:.2f}    理論損益分岐 {target.break_even:.1%}"
+        )
+        if target.obstacles:
+            levels = ", ".join(price(level) for level in target.obstacles)
+            lines.append(
+                f"  途中の支持抵抗帯 {levels}  強度 {target.obstacle_strength:.2f}"
+            )
+    for item in direction.components:
+        lines.extend(("", f"{item.name}  {item.points:.1f} / {item.maximum:g}"))
+        lines.extend(
+            f"  {part.points:.1f}/{part.maximum:.1f}  {part.criterion}  [{part.observed}]"
+            for part in item.evidence
+        )
+    if direction.warnings:
+        lines.extend(("", "警告", *(f"  {warning}" for warning in direction.warnings)))
+    return "\n".join(lines)
+
+
+class Dashboard:
+    def __init__(self, root, service):
+        self.root = root
+        self.service = service
+        self.executor = ThreadPoolExecutor(max_workers=1)
+        self.pending = None
+        self.generation = 0
+        root.title("MT5 エントリー診断")
+        root.geometry("1110x710")
+        root.minsize(720, 475)
+        header = ttk.Frame(root, padding=12)
+        header.pack(fill="x")
+        ttk.Label(header, text="銘柄").pack(side="left")
+        self.symbol = tk.StringVar(value="USTEC（US100）")
+        selector = ttk.Combobox(
+            header,
+            textvariable=self.symbol,
+            state="readonly",
+            values=("USTEC（US100）", "JP225"),
+            width=16,
+        )
+        selector.pack(side="left", padx=8)
+        selector.bind("<<ComboboxSelected>>", self.switch)
+        self.button = ttk.Button(
+            header, text="手動更新", command=lambda: self.refresh(True)
+        )
+        self.button.pack(side="left")
+        ttk.Label(header, text="スコアは条件適合度").pack(side="right")
+        self.summary = tk.StringVar(value="診断待ち")
+        ttk.Label(root, textvariable=self.summary, padding=(12, 0, 12, 8)).pack(
+            fill="x"
+        )
+        panes = ttk.Panedwindow(root, orient="horizontal")
+        panes.pack(fill="both", expand=True, padx=12, pady=(0, 12))
+        self.views = []
+        for name in ("BUY", "SELL"):
+            pane = ttk.LabelFrame(panes, text=name, padding=8)
+            view = tk.Text(
+                pane, width=45, wrap="word", state="disabled", padx=6, pady=6
+            )
+            scroll = ttk.Scrollbar(pane, orient="vertical", command=view.yview)
+            view.configure(yscrollcommand=scroll.set)
+            scroll.pack(side="right", fill="y")
+            view.pack(fill="both", expand=True)
+            panes.add(pane, weight=1)
+            self.views.append(view)
+        root.protocol("WM_DELETE_WINDOW", self.close)
+        root.after(0, lambda: self.refresh(True))
+        root.after(5000, self.poll)
+
+    def set_text(self, view, value):
+        view.configure(state="normal")
+        view.delete("1.0", "end")
+        view.insert("1.0", value)
+        view.configure(state="disabled")
+
+    def switch(self, _event):
+        self.generation += 1
+        self.summary.set("銘柄の診断を更新中")
+        for view in self.views:
+            self.set_text(view, "")
+        self.refresh(True)
+
+    def poll(self):
+        self.refresh(False)
+        self.root.after(5000, self.poll)
+
+    def refresh(self, manual):
+        if self.pending is not None:
+            return
+        symbol = "JP225" if self.symbol.get() == "JP225" else "USTEC"
+        self.pending = self.executor.submit(self.service.update, symbol, manual=manual)
+        self.button.state(["disabled"])
+        self.root.after(50, self.finish, self.generation)
+
+    def finish(self, generation):
+        if not self.pending.done():
+            self.root.after(50, self.finish, generation)
+            return
+        completed, self.pending = self.pending, None
+        self.button.state(["!disabled"])
+        if generation != self.generation:
+            self.refresh(True)
+            return
+        error = completed.exception()
+        if error:
+            logging.getLogger(__name__).error(
+                "診断更新失敗 type=%s", type(error).__name__
+            )
+            self.summary.set("診断更新に失敗しました。実行ログを確認してください")
+            for view in self.views:
+                self.set_text(view, "診断不可")
+            return
+        update = completed.result()
+        if update is None:
+            return
+        result = update.result
+        quote = result.quote
+        current = (
+            f"Bid {price(quote.bid)} / Ask {price(quote.ask)}"
+            if quote
+            else "気配値なし"
+        )
+        bars = " | ".join(
+            f"{frame} {local_time(instant)}"
+            for frame, instant in result.closed_at.items()
+        )
+        history = update.storage_warning or f"履歴 #{update.record_id}"
+        self.summary.set(
+            f"{result.broker_symbol}  {current}  {STATUS[result.status]}  {history}\n"
+            f"診断 {local_time(result.at)}    確定足 {bars or '―'}"
+        )
+        for view, direction in zip(self.views, (result.buy, result.sell)):
+            self.set_text(view, direction_text(direction))
+
+    def close(self):
+        self.executor.shutdown(wait=False, cancel_futures=True)
+        self.root.destroy()
+
+
+def source_from_args(args, settings):
+    if args.csv is not None:
+        return CSVSource(args.csv)
+    with args.clock_profile.open("rb") as stream:
+        profile = tomllib.load(stream)
+    periods = tuple(
+        ClockPeriod(
+            timestamp(row["start"]), timestamp(row["end"]), row["offset_seconds"]
+        )
+        for row in profile["periods"]
+    )
+    account = int(os.environ["ENTRY_DIAGNOSTICS_MT5_ACCOUNT"])
+    server = os.environ["ENTRY_DIAGNOSTICS_MT5_SERVER"]
+    if not args.terminal.is_file() or account <= 0 or not server.strip():
+        raise ValueError("端末または照合設定が不正です")
+    return MT5Source(args.terminal.resolve(), account, server, periods, settings.rules)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="MT5 / CSV エントリー診断")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--csv", type=Path)
+    source.add_argument("--terminal", type=Path)
+    parser.add_argument("--clock-profile", type=Path)
+    parser.add_argument("--config", type=Path)
+    parser.add_argument("--db", type=Path, default=Path("runtime/diagnostics.sqlite3"))
+    args = parser.parse_args()
+    if args.terminal and not args.clock_profile:
+        parser.error("MT5接続には --clock-profile が必要です")
+    try:
+        settings = load_settings(args.config)
+        market = source_from_args(args, settings)
+        args.db.parent.mkdir(parents=True, exist_ok=True)
+        handler = RotatingFileHandler(
+            args.db.with_name("entry_diagnostics.log"),
+            maxBytes=1_000_000,
+            backupCount=3,
+            encoding="utf-8",
+        )
+    except (OSError, KeyError, TypeError, ValueError):
+        parser.error(
+            "設定・時刻プロファイル・端末・照合環境変数・DBディレクトリを確認してください"
+        )
+    logging.basicConfig(
+        level=logging.INFO,
+        handlers=[handler],
+        format="%(asctime)s %(levelname)s %(message)s",
+    )
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        parser.exit(
+            1,
+            "GUIを起動できません。PythonのTcl/TkとWindowsのデスクトップ環境を確認してください。\n",
+        )
+    Dashboard(root, DiagnosticService(market, settings, History(args.db)))
+    root.mainloop()

@@ -1,0 +1,169 @@
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from .model import FRAMES, Bar, DataError, Quote, Snapshot, finite_price
+
+
+@dataclass(frozen=True)
+class ClockPeriod:
+    start: datetime
+    end: datetime
+    offset_seconds: int
+
+    def __post_init__(self):
+        if (
+            self.start.utcoffset() != timedelta(0)
+            or self.end.utcoffset() != timedelta(0)
+            or self.start >= self.end
+            or type(self.offset_seconds) is not int
+            or abs(self.offset_seconds) > 14 * 3600
+            or self.offset_seconds % 60
+        ):
+            raise ValueError(
+                "時計プロファイルにはUTCの期間と分単位のオフセットが必要です"
+            )
+
+
+def normalize(raw, periods):
+    raw_time = datetime.fromtimestamp(raw, UTC)
+    candidates = []
+    for period in periods:
+        actual = raw_time - timedelta(seconds=period.offset_seconds)
+        if period.start <= actual < period.end:
+            candidates.append(actual)
+    if len(candidates) != 1:
+        raise DataError(
+            "MT5の時刻を一意に正規化できません。時計プロファイルを確認してください"
+        )
+    return candidates[0]
+
+
+class MT5Source:
+    name = "mt5"
+
+    def __init__(
+        self,
+        terminal: Path,
+        expected_account: int,
+        expected_server: str,
+        periods: tuple[ClockPeriod, ...],
+        rules,
+        *,
+        gateway=None,
+        clock=None,
+    ):
+        self.terminal = terminal
+        self.identity = (expected_account, expected_server)
+        self.periods = tuple(sorted(periods, key=lambda period: period.start))
+        if not self.periods or any(
+            left.end != right.start
+            for left, right in zip(self.periods, self.periods[1:])
+        ):
+            raise ValueError("時計プロファイルの期間は連続している必要があります")
+        self.rules = rules
+        self.gateway = gateway
+        self.clock = clock or (lambda: datetime.now(UTC))
+
+    def read(self, symbol, config):
+        mt5 = self.gateway
+        if mt5 is None:
+            try:
+                import MetaTrader5 as mt5
+            except (ImportError, OSError) as error:
+                raise DataError(
+                    "MetaTrader5を読み込めません。Windows x64とmt5依存を確認してください"
+                ) from error
+        try:
+            if not mt5.initialize(path=str(self.terminal), timeout=5000):
+                raise DataError(
+                    "MT5接続に失敗しました。指定端末と既存ログインを確認してください"
+                )
+            self._verify(mt5)
+            info = mt5.symbol_info(config.broker_symbol)
+            if info is None or info.name != config.broker_symbol or not info.visible:
+                raise DataError(
+                    "設定した銘柄が取得できません。MT5の気配値表示を確認してください"
+                )
+            # SYMBOL_CHART_MODE_BID is 0 in the MT5 symbol metadata.
+            if info.chart_mode != 0:
+                raise DataError("MT5のチャート価格基準がBidではありません")
+            for _ in range(2):
+                start = self._quote(mt5, config.broker_symbol)
+                frames, open_m5 = self._bars(mt5, config.broker_symbol)
+                quote = self._quote(mt5, config.broker_symbol)
+                at = self.clock()
+                if (
+                    open_m5
+                    <= start.time
+                    <= quote.time
+                    <= at
+                    < open_m5 + timedelta(seconds=FRAMES["M5"])
+                ):
+                    self._verify(mt5)
+                    return Snapshot(
+                        symbol,
+                        config.broker_symbol,
+                        self.name,
+                        at,
+                        quote,
+                        frames,
+                        finite_price(info.trade_tick_size),
+                    )
+            raise DataError(
+                "取得中にM5が切り替わったか、気配値と形成中の足の時刻が一致しません"
+            )
+        except (OSError, RuntimeError, OverflowError) as error:
+            raise DataError("MT5データ取得に失敗しました") from error
+        finally:
+            mt5.shutdown()
+
+    def _verify(self, mt5):
+        terminal = mt5.terminal_info()
+        account = mt5.account_info()
+        if (
+            terminal is None
+            or not terminal.connected
+            or account is None
+            or (account.login, account.server) != self.identity
+        ):
+            raise DataError("接続済みMT5端末の照合に失敗しました")
+
+    def _quote(self, mt5, symbol):
+        tick = mt5.symbol_info_tick(symbol)
+        if tick is None:
+            raise DataError("MT5の気配値を取得できません")
+        instant = normalize(tick.time_msc / 1000, self.periods)
+        age = (self.clock() - instant).total_seconds()
+        if not 0 <= age <= self.rules.quote_age_seconds:
+            raise DataError("気配値が古いか、MT5とPCの時計が一致しません")
+        return Quote(instant, finite_price(tick.bid), finite_price(tick.ask))
+
+    def _bars(self, mt5, symbol):
+        frames = {}
+        current_m5 = None
+        for frame in FRAMES:
+            rows = mt5.copy_rates_from_pos(
+                symbol, getattr(mt5, f"TIMEFRAME_{frame}"), 0, self.rules.warmup + 1
+            )
+            if rows is None or len(rows) < 2:
+                raise DataError(f"MT5の{frame}足データを取得できません")
+            ordered = sorted(
+                (
+                    Bar(
+                        normalize(int(row["time"]), self.periods),
+                        *(
+                            finite_price(row[key])
+                            for key in ("open", "high", "low", "close")
+                        ),
+                    )
+                    for row in rows
+                ),
+                key=lambda bar: bar.opened,
+            )
+            if ordered[-1].opened == ordered[-2].opened:
+                raise DataError(f"MT5の{frame}足に重複があります")
+            if frame == "M5":
+                current_m5 = ordered[-1].opened
+            frames[frame] = tuple(ordered[:-1])
+        return frames, current_m5
