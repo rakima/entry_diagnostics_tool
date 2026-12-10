@@ -70,6 +70,7 @@ class Dashboard:
         self.settings = settings
         self.history = history
         self.connection = None
+        self.has_diagnosis = False
         root.title("MT5 エントリー診断")
         root.geometry("1110x710")
         root.minsize(720, 475)
@@ -101,6 +102,8 @@ class Dashboard:
         self.summary = tk.StringVar(
             value="診断待ち" if service else "MT5接続設定を入力してください"
         )
+        self.update_notice = tk.StringVar()
+        ttk.Label(root, textvariable=self.update_notice, padding=(12, 0)).pack(fill="x")
         ttk.Label(root, textvariable=self.summary, padding=(12, 0, 12, 8)).pack(
             fill="x"
         )
@@ -137,10 +140,15 @@ class Dashboard:
         if self.service is None:
             return
         self.generation += 1
-        self.summary.set("銘柄の診断を更新中")
+        self.clear_diagnosis("銘柄の診断を更新中")
+        self.refresh(True)
+
+    def clear_diagnosis(self, message):
+        self.has_diagnosis = False
+        self.update_notice.set("")
+        self.summary.set(message)
         for view in self.views:
             self.set_text(view, "")
-        self.refresh(True)
 
     def poll(self):
         self.refresh(False)
@@ -160,9 +168,7 @@ class Dashboard:
 
     def activate_connection(self, service):
         self.service = service
-        self.summary.set("MT5に接続して診断中")
-        for view in self.views:
-            self.set_text(view, "")
+        self.clear_diagnosis("MT5に接続して診断中")
         self.refresh(True)
 
     def refresh(self, manual):
@@ -191,14 +197,29 @@ class Dashboard:
             logging.getLogger(__name__).error(
                 "診断更新失敗 type=%s", type(error).__name__
             )
-            self.summary.set("診断更新に失敗しました。実行ログを確認してください")
-            for view in self.views:
-                self.set_text(view, "診断不可")
+            reason = "診断更新に失敗しました。実行ログを確認してください"
+            if self.has_diagnosis:
+                self.update_notice.set(f"{reason}。以下は前回の診断です")
+            else:
+                self.summary.set(reason)
             return
         update = completed.result()
-        if update is None:
-            return
+        if update is not None:
+            self.render_update(update)
+
+    def render_update(self, update):
         result = update.result
+        has_details = bool(result.buy.components or result.sell.components)
+        if self.has_diagnosis and not has_details:
+            reason = " / ".join(result.warnings)
+            storage = f" / {update.storage_warning}" if update.storage_warning else ""
+            self.update_notice.set(
+                f"最新の診断不可 {local_time(result.at)}  {reason}{storage}\n"
+                "以下の気配値・スコア・根拠は前回の診断です"
+            )
+            return
+        self.has_diagnosis = has_details
+        self.update_notice.set("")
         quote = result.quote
         current = (
             f"Bid {price(quote.bid)} / Ask {price(quote.ask)}"
