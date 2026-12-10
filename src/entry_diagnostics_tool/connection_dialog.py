@@ -99,7 +99,7 @@ class ConnectionForm(ttk.Frame):
             value = self.values[key] = tk.StringVar(
                 master=self, value=saved.get(key, initial)
             )
-            ttk.Entry(form, textvariable=value, width=46).grid(
+            ttk.Entry(form, textvariable=value, width=30).grid(
                 row=row, column=1, sticky="ew", padx=8
             )
         ttk.Button(form, text="参照…", command=self.browse).grid(row=0, column=2)
@@ -110,7 +110,7 @@ class ConnectionForm(ttk.Frame):
             form,
             text="例（UTC一致を確認済みの場合）  2026-11-01T00:00:00Z,2027-01-01T00:00:00Z,0",
         ).grid(row=6, column=0, columnspan=3, sticky="w")
-        self.clock = tk.Text(form, width=64, height=4, wrap="none")
+        self.clock = tk.Text(form, width=42, height=4, wrap="none")
         self.clock.insert("1.0", saved.get("clock", ""))
         self.clock.grid(row=7, column=0, columnspan=3, sticky="nsew", pady=(4, 8))
         self.error = tk.StringVar(master=self, value=load_message)
