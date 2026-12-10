@@ -3,6 +3,8 @@ from datetime import UTC, datetime
 import pytest
 
 from entry_diagnostics_tool.connection_dialog import clock_periods, connection_service
+from entry_diagnostics_tool.model import DataError
+from entry_diagnostics_tool.mt5_source import normalize
 from entry_diagnostics_tool.storage import History
 
 CLOCK = "2026-11-01T00:00:00Z,2027-01-01T00:00:00Z,0"
@@ -48,3 +50,16 @@ def test_multiple_clock_periods_and_timezone_validation():
     for invalid in ("", CLOCK.replace("T00:00:00Z", "T00:00:00"), CLOCK[:-1] + "20"):
         with pytest.raises(ValueError, match="時計"):
             clock_periods(invalid)
+
+
+def test_oanda_clock_rows_parse_and_cover_current_quotes():
+    periods = clock_periods(
+        "2026-11-01T06:00:00Z,2027-03-14T07:00:00Z,7200\n"
+        "2027-03-14T07:00:00Z,2027-11-07T06:00:00Z,10800"
+    )
+    for month, offset in ((1, 7200), (4, 10800)):
+        actual = datetime(2027, month, 12, 15, tzinfo=UTC)
+        assert normalize(actual.timestamp() + offset, periods) == actual
+    older_bar = datetime(2026, 10, 30, 18, tzinfo=UTC)
+    with pytest.raises(DataError, match="H1足.*取得履歴全体"):
+        normalize(older_bar.timestamp() + 10800, periods, label="MT5 H1足")

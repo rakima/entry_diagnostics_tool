@@ -25,16 +25,20 @@ class ClockPeriod:
             )
 
 
-def normalize(raw, periods):
+def normalize(raw, periods, *, label="MT5"):
     raw_time = datetime.fromtimestamp(raw, UTC)
     candidates = []
     for period in periods:
         actual = raw_time - timedelta(seconds=period.offset_seconds)
         if period.start <= actual < period.end:
             candidates.append(actual)
-    if len(candidates) != 1:
+    if not candidates:
         raise DataError(
-            "MT5の時刻を一意に正規化できません。時計プロファイルを確認してください"
+            f"{label}の時刻が時計設定で変換できません。取得履歴全体を覆う期間とオフセットを確認してください"
+        )
+    if len(candidates) > 1:
+        raise DataError(
+            f"{label}の時刻を一意に正規化できません。時計設定の切替境界を確認してください"
         )
     return candidates[0]
 
@@ -133,7 +137,7 @@ class MT5Source:
         tick = mt5.symbol_info_tick(symbol)
         if tick is None:
             raise DataError("MT5の気配値を取得できません")
-        instant = normalize(tick.time_msc / 1000, self.periods)
+        instant = normalize(tick.time_msc / 1000, self.periods, label="MT5気配値")
         age = (self.clock() - instant).total_seconds()
         if not 0 <= age <= self.rules.quote_age_seconds:
             raise DataError("気配値が古いか、MT5とPCの時計が一致しません")
@@ -151,7 +155,9 @@ class MT5Source:
             ordered = sorted(
                 (
                     Bar(
-                        normalize(int(row["time"]), self.periods),
+                        normalize(
+                            int(row["time"]), self.periods, label=f"MT5 {frame}足"
+                        ),
                         *(
                             finite_price(row[key])
                             for key in ("open", "high", "low", "close")
