@@ -10,6 +10,7 @@ from tkinter import ttk
 from zoneinfo import ZoneInfo
 
 from .config import load_settings
+from .connection_dialog import ConnectionDialog
 from .csv_source import CSVSource, timestamp
 from .mt5_source import ClockPeriod, MT5Source
 from .service import DiagnosticService
@@ -60,12 +61,15 @@ def direction_text(direction):
 
 
 class Dashboard:
-    def __init__(self, root, service):
+    def __init__(self, root, service=None, *, settings=None, history=None):
         self.root = root
         self.service = service
         self.executor = ThreadPoolExecutor(max_workers=1)
         self.pending = None
         self.generation = 0
+        self.settings = settings
+        self.history = history
+        self.connection = None
         root.title("MT5 エントリー診断")
         root.geometry("1110x710")
         root.minsize(720, 475)
@@ -86,8 +90,17 @@ class Dashboard:
             header, text="手動更新", command=lambda: self.refresh(True)
         )
         self.button.pack(side="left")
+        if settings is not None:
+            self.setup = ttk.Button(
+                header, text="MT5接続設定", command=self.configure_connection
+            )
+            self.setup.pack(side="left", padx=8)
+        if service is None:
+            self.button.state(["disabled"])
         ttk.Label(header, text="スコアは条件適合度").pack(side="right")
-        self.summary = tk.StringVar(value="診断待ち")
+        self.summary = tk.StringVar(
+            value="診断待ち" if service else "MT5接続設定を入力してください"
+        )
         ttk.Label(root, textvariable=self.summary, padding=(12, 0, 12, 8)).pack(
             fill="x"
         )
@@ -106,7 +119,12 @@ class Dashboard:
             panes.add(pane, weight=1)
             self.views.append(view)
         root.protocol("WM_DELETE_WINDOW", self.close)
-        root.after(0, lambda: self.refresh(True))
+        root.after(
+            0,
+            self.configure_connection
+            if service is None
+            else lambda: self.refresh(True),
+        )
         root.after(5000, self.poll)
 
     def set_text(self, view, value):
@@ -116,6 +134,8 @@ class Dashboard:
         view.configure(state="disabled")
 
     def switch(self, _event):
+        if self.service is None:
+            return
         self.generation += 1
         self.summary.set("銘柄の診断を更新中")
         for view in self.views:
@@ -126,8 +146,31 @@ class Dashboard:
         self.refresh(False)
         self.root.after(5000, self.poll)
 
+    def configure_connection(self):
+        if self.connection is not None or self.pending is not None:
+            return
+        self.connection = ConnectionDialog(
+            self.root, self.settings, self.history, self.activate_connection
+        )
+        self.connection.window.bind("<Destroy>", self.connection_closed)
+
+    def connection_closed(self, event):
+        if self.connection is not None and event.widget == self.connection.window:
+            self.connection = None
+
+    def activate_connection(self, service):
+        self.service = service
+        self.summary.set("MT5に接続して診断中")
+        for view in self.views:
+            self.set_text(view, "")
+        self.refresh(True)
+
     def refresh(self, manual):
-        if self.pending is not None:
+        if (
+            self.service is None
+            or self.pending is not None
+            or self.connection is not None
+        ):
             return
         symbol = "JP225" if self.symbol.get() == "JP225" else "USTEC"
         self.pending = self.executor.submit(self.service.update, symbol, manual=manual)
@@ -199,7 +242,7 @@ def source_from_args(args, settings):
 
 def main():
     parser = argparse.ArgumentParser(description="MT5 / CSV エントリー診断")
-    source = parser.add_mutually_exclusive_group(required=True)
+    source = parser.add_mutually_exclusive_group()
     source.add_argument("--csv", type=Path)
     source.add_argument("--terminal", type=Path)
     parser.add_argument("--clock-profile", type=Path)
@@ -210,7 +253,7 @@ def main():
         parser.error("MT5接続には --clock-profile が必要です")
     try:
         settings = load_settings(args.config)
-        market = source_from_args(args, settings)
+        market = source_from_args(args, settings) if args.csv or args.terminal else None
         args.db.parent.mkdir(parents=True, exist_ok=True)
         handler = RotatingFileHandler(
             args.db.with_name("entry_diagnostics.log"),
@@ -234,5 +277,9 @@ def main():
             1,
             "GUIを起動できません。PythonのTcl/TkとWindowsのデスクトップ環境を確認してください。\n",
         )
-    Dashboard(root, DiagnosticService(market, settings, History(args.db)))
+    history = History(args.db)
+    if market is None:
+        Dashboard(root, settings=settings, history=history)
+    else:
+        Dashboard(root, DiagnosticService(market, settings, history))
     root.mainloop()
