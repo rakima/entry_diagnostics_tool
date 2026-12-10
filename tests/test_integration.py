@@ -115,6 +115,36 @@ def test_mt5_normalizes_timestamps_ignores_forming_and_checks_identity(
     assert gateway.closed == 2
 
 
+def test_mt5_stale_quote_returns_as_of_reference_then_recovers(
+    market, settings, tmp_path
+):
+    sample = market()
+    gateway = Gateway(sample)
+    source = fake_source(sample, settings, gateway=gateway)
+    source.clock = lambda: sample.at + timedelta(hours=2)
+    history = History(tmp_path / "history.sqlite3")
+    service = DiagnosticService(source, settings, history)
+    stale = service.update("USTEC", manual=True)
+    assert stale.result.reference
+    assert stale.result.at == sample.quote.time
+    assert stale.result.closed_at["M5"] < stale.result.at
+    assert history.replay(stale.record_id) == stale.result
+    assert service.update("USTEC", manual=False) is None
+
+    source.clock = lambda: sample.at
+    live = service.update("USTEC", manual=False)
+    assert live is not None and not live.result.reference
+
+
+def test_mt5_rejects_future_quote_instead_of_using_reference(market, settings):
+    sample = market()
+    gateway = Gateway(sample)
+    source = fake_source(sample, settings, gateway=gateway)
+    source.clock = lambda: sample.at - timedelta(seconds=1)
+    with pytest.raises(DataError, match="未来時刻"):
+        source.read("USTEC", settings.symbols["USTEC"])
+
+
 def test_clock_overlap_fails_closed(market):
     split = market().at
     periods = (

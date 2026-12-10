@@ -8,7 +8,7 @@ from .market_structure import pivots, progression, zones
 from .model import FRAMES, DataError, Diagnosis, Direction, Snapshot
 from .trade_levels import stop_candidate, target_candidates
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 
 def grade(score):
@@ -145,6 +145,8 @@ def diagnose(snapshot: Snapshot, settings: Settings) -> Diagnosis:
         snapshot.at,
     )
     warnings = []
+    if snapshot.reference:
+        warnings.append("最新気配の鮮度不足。最終気配時点の参考診断です")
     if snapshot.event_risk != "clear":
         warnings.append(
             "経済イベント未確認"
@@ -196,6 +198,7 @@ def diagnose(snapshot: Snapshot, settings: Settings) -> Diagnosis:
         *directions,
         tuple(warnings),
         VERSION,
+        reference=snapshot.reference,
     )
 
 

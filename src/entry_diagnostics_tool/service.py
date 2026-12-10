@@ -36,7 +36,14 @@ class DiagnosticService:
             )
         m5 = result.closed_at.get("M5")
         ready = any(side.score is not None for side in (result.buy, result.sell))
-        marker = (m5, result.status, ready, result.warnings if m5 is None else ())
+        marker = (
+            m5,
+            result.status,
+            ready,
+            result.reference,
+            result.at if result.reference else None,
+            result.warnings if m5 is None else (),
+        )
         if not manual and self.last_m5.get(symbol) == marker:
             return None
         try:

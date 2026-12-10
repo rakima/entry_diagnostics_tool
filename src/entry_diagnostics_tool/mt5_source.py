@@ -97,22 +97,27 @@ class MT5Source:
                 frames, open_m5 = self._bars(mt5, config.broker_symbol)
                 quote = self._quote(mt5, config.broker_symbol)
                 at = self.clock()
-                if (
-                    open_m5
-                    <= start.time
-                    <= quote.time
-                    <= at
-                    < open_m5 + timedelta(seconds=FRAMES["M5"])
-                ):
+                if quote.time > at:
+                    raise DataError(
+                        "MT5の気配値が未来時刻です。時計設定とPC時刻を確認してください"
+                    )
+                end_m5 = open_m5 + timedelta(seconds=FRAMES["M5"])
+                if open_m5 <= start.time <= quote.time < end_m5:
+                    reference = (
+                        at >= end_m5
+                        or (at - quote.time).total_seconds()
+                        > self.rules.quote_age_seconds
+                    )
                     self._verify(mt5)
                     return Snapshot(
                         symbol,
                         config.broker_symbol,
                         self.name,
-                        at,
+                        quote.time if reference else at,
                         quote,
                         frames,
                         finite_price(info.trade_tick_size),
+                        reference=reference,
                     )
             raise DataError(
                 "取得中にM5が切り替わったか、気配値と形成中の足の時刻が一致しません"
@@ -138,9 +143,6 @@ class MT5Source:
         if tick is None:
             raise DataError("MT5の気配値を取得できません")
         instant = normalize(tick.time_msc / 1000, self.periods, label="MT5気配値")
-        age = (self.clock() - instant).total_seconds()
-        if not 0 <= age <= self.rules.quote_age_seconds:
-            raise DataError("気配値が古いか、MT5とPCの時計が一致しません")
         return Quote(instant, finite_price(tick.bid), finite_price(tick.ask))
 
     def _bars(self, mt5, symbol):

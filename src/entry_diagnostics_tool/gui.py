@@ -268,7 +268,9 @@ class Dashboard:
             )
             return
         self.has_diagnosis = has_details
-        self.update_notice.set("")
+        self.update_notice.set(
+            "参考診断  最終気配の時点で評価した結果です" if result.reference else ""
+        )
         quote = result.quote
         current = (
             f"Bid {price(quote.bid)} / Ask {price(quote.ask)}"

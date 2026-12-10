@@ -34,6 +34,7 @@ class Snapshot:
     tick_size: float
     price_basis: str = "bid"
     event_risk: Literal["unknown", "clear", "risk"] = "unknown"
+    reference: bool = False
 
 
 @dataclass(frozen=True)
@@ -88,6 +89,7 @@ class Diagnosis:
     sell: Direction
     warnings: tuple[str, ...]
     version: str
+    reference: bool = False
 
 
 class DataError(ValueError):
