@@ -43,6 +43,24 @@ def normalize(raw, periods, *, label="MT5"):
     return candidates[0]
 
 
+class FutureQuoteError(DataError):
+    dedupe_key = "mt5_future_quote"
+
+    def __init__(self, raw_ms: int, quote_at: datetime, pc_at: datetime):
+        raw_at = datetime.fromtimestamp(raw_ms / 1000, UTC)
+        raw_text = raw_at.replace(tzinfo=None).isoformat(timespec="milliseconds")
+        offset = int((raw_at - quote_at).total_seconds())
+        delta = (quote_at - pc_at).total_seconds()
+        super().__init__(
+            "MT5の気配値が未来時刻です。時計設定とPC時刻を確認してください"
+            f" | MT5受信時刻（未補正）={raw_text}"
+            f" | 適用オフセット={offset:+d}秒"
+            f" | 補正後の気配UTC={quote_at.isoformat(timespec='microseconds')}"
+            f" | PC UTC={pc_at.isoformat(timespec='microseconds')}"
+            f" | 差分（気配−PC）={delta:+.6f}秒"
+        )
+
+
 class MT5Source:
     name = "mt5"
 
@@ -93,14 +111,12 @@ class MT5Source:
             if info.chart_mode != 0:
                 raise DataError("MT5のチャート価格基準がBidではありません")
             for _ in range(2):
-                start = self._quote(mt5, config.broker_symbol)
+                start, _ = self._quote(mt5, config.broker_symbol)
                 frames, open_m5 = self._bars(mt5, config.broker_symbol)
-                quote = self._quote(mt5, config.broker_symbol)
+                quote, raw_ms = self._quote(mt5, config.broker_symbol)
                 at = self.clock()
                 if quote.time > at:
-                    raise DataError(
-                        "MT5の気配値が未来時刻です。時計設定とPC時刻を確認してください"
-                    )
+                    raise FutureQuoteError(raw_ms, quote.time, at)
                 end_m5 = open_m5 + timedelta(seconds=FRAMES["M5"])
                 if open_m5 <= start.time <= quote.time < end_m5:
                     reference = (
@@ -142,8 +158,9 @@ class MT5Source:
         tick = mt5.symbol_info_tick(symbol)
         if tick is None:
             raise DataError("MT5の気配値を取得できません")
-        instant = normalize(tick.time_msc / 1000, self.periods, label="MT5気配値")
-        return Quote(instant, finite_price(tick.bid), finite_price(tick.ask))
+        raw_ms = tick.time_msc
+        instant = normalize(raw_ms / 1000, self.periods, label="MT5気配値")
+        return Quote(instant, finite_price(tick.bid), finite_price(tick.ask)), raw_ms
 
     def _bars(self, mt5, symbol):
         frames = {}

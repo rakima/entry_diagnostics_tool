@@ -136,13 +136,26 @@ def test_mt5_stale_quote_returns_as_of_reference_then_recovers(
     assert live is not None and not live.result.reference
 
 
-def test_mt5_rejects_future_quote_instead_of_using_reference(market, settings):
+def test_mt5_future_quote_details_and_deduplication(market, settings, tmp_path):
     sample = market()
-    gateway = Gateway(sample)
+    gateway = Gateway(sample, offset=7200)
     source = fake_source(sample, settings, gateway=gateway)
-    source.clock = lambda: sample.at - timedelta(seconds=1)
-    with pytest.raises(DataError, match="未来時刻"):
-        source.read("USTEC", settings.symbols["USTEC"])
+    source.clock = lambda: sample.at - timedelta(milliseconds=125)
+    history = History(tmp_path / "history.sqlite3")
+    service = DiagnosticService(source, settings, history)
+    first = service.update("USTEC", manual=False)
+    assert first.result.status == "unavailable"
+    (warning,) = first.result.warnings
+    assert "未来時刻" in warning
+    assert "MT5受信時刻（未補正）=2026-12-09T17:00:05.000" in warning
+    assert "適用オフセット=+7200秒" in warning
+    assert "補正後の気配UTC=2026-12-09T15:00:05.000000+00:00" in warning
+    assert "PC UTC=2026-12-09T15:00:04.875000+00:00" in warning
+    assert "差分（気配−PC）=+0.125000秒" in warning
+    source.clock = lambda: sample.at - timedelta(milliseconds=250)
+    assert service.update("USTEC", manual=False) is None
+    manual = service.update("USTEC", manual=True)
+    assert "差分（気配−PC）=+0.250000秒" in manual.result.warnings[0]
 
 
 def test_clock_overlap_fails_closed(market):

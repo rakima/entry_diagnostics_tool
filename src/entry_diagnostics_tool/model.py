@@ -95,6 +95,8 @@ class Diagnosis:
 class DataError(ValueError):
     """A market data failure safe to present to the operator."""
 
+    dedupe_key: str | None = None
+
 
 def finite_price(raw: object) -> float:
     try:
