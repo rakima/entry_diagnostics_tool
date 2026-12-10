@@ -185,3 +185,52 @@ def test_score_bins():
         "比較的良好",
         "強い条件一致",
     ]
+
+
+def test_missing_valid_stop_still_scores_without_stop_or_rr(market, settings):
+    strict = replace(
+        settings, rules=replace(settings.rules, stop_min_atr=100, stop_max_atr=101)
+    )
+    result = diagnose(market(), strict)
+    for side in (result.buy, result.sell):
+        assert side.status == "warning"
+        assert side.score == round(sum(item.points for item in side.components))
+        assert side.stop is None and not side.targets
+        assert side.components[2].points == side.components[3].points == 0
+        assert any("有効なSLなし" in warning for warning in side.warnings)
+
+
+def test_gaps_are_grouped_across_timeframes(market, settings):
+    sample = market()
+    bars = {
+        frame: (replace(rows[0], opened=rows[0].opened - timedelta(days=1)), *rows[1:])
+        for frame, rows in sample.bars.items()
+    }
+    result = diagnose(replace(sample, bars=bars), settings)
+    (gap,) = [warning for warning in result.warnings if "足間隔" in warning]
+    assert all(frame in gap for frame in ("M5", "M15", "H1"))
+
+
+def test_mt5_quote_clock_tolerance_does_not_advance_bar_cutoff(market, settings):
+    sample = market()
+    m5 = sample.bars["M5"]
+    close_at = m5[-1].opened + timedelta(minutes=5)
+    sample = replace(
+        sample,
+        source="mt5",
+        at=close_at - timedelta(milliseconds=100),
+        quote=replace(sample.quote, time=close_at + timedelta(milliseconds=100)),
+        bars={
+            frame: (
+                replace(
+                    rows[0], opened=rows[0].opened - (rows[1].opened - rows[0].opened)
+                ),
+                *rows,
+            )
+            for frame, rows in sample.bars.items()
+        },
+    )
+    result = diagnose(sample, settings)
+    assert result.buy.score is not None
+    assert result.closed_at["M5"] == m5[-1].opened
+    assert diagnose(replace(sample, source="csv"), settings).buy.score is None

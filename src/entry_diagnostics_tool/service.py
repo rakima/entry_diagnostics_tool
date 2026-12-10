@@ -27,16 +27,25 @@ class DiagnosticService:
     def update(self, symbol, *, manual):
         config = self.settings.symbols[symbol]
         snapshot = None
+        failure_key = None
         try:
             snapshot = self.source.read(symbol, config)
             result = diagnose(snapshot, self.settings)
         except DataError as error:
+            failure_key = error.dedupe_key
             result = unavailable(
                 symbol, config.broker_symbol, self.source.name, self.clock(), str(error)
             )
         m5 = result.closed_at.get("M5")
         ready = any(side.score is not None for side in (result.buy, result.sell))
-        marker = (m5, result.status, ready, result.warnings if m5 is None else ())
+        marker = (
+            m5,
+            result.status,
+            ready,
+            result.reference,
+            result.at if result.reference else None,
+            (failure_key or result.warnings) if m5 is None else (),
+        )
         if not manual and self.last_m5.get(symbol) == marker:
             return None
         try:

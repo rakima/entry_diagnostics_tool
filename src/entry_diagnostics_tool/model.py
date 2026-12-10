@@ -1,9 +1,10 @@
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from math import isfinite
 from typing import Literal
 
 FRAMES = {"M5": 300, "M15": 900, "H1": 3600}
+MT5_QUOTE_CLOCK_TOLERANCE = timedelta(seconds=1)
 Side = Literal["BUY", "SELL"]
 
 
@@ -34,6 +35,7 @@ class Snapshot:
     tick_size: float
     price_basis: str = "bid"
     event_risk: Literal["unknown", "clear", "risk"] = "unknown"
+    reference: bool = False
 
 
 @dataclass(frozen=True)
@@ -88,10 +90,13 @@ class Diagnosis:
     sell: Direction
     warnings: tuple[str, ...]
     version: str
+    reference: bool = False
 
 
 class DataError(ValueError):
     """A market data failure safe to present to the operator."""
+
+    dedupe_key: str | None = None
 
 
 def finite_price(raw: object) -> float:

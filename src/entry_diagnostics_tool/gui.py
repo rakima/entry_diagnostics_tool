@@ -10,7 +10,8 @@ from tkinter import ttk
 from zoneinfo import ZoneInfo
 
 from .config import load_settings
-from .connection_dialog import ConnectionDialog
+from .connection_dialog import ConnectionDialog, saved_connection_service
+from .connection_preferences import preferences_path
 from .csv_source import CSVSource, timestamp
 from .mt5_source import ClockPeriod, MT5Source
 from .service import DiagnosticService
@@ -55,8 +56,6 @@ def direction_text(direction):
             f"  {part.points:.1f}/{part.maximum:.1f}  {part.criterion}  [{part.observed}]"
             for part in item.evidence
         )
-    if direction.warnings:
-        lines.extend(("", "警告", *(f"  {warning}" for warning in direction.warnings)))
     return "\n".join(lines)
 
 
@@ -70,6 +69,8 @@ class Dashboard:
         self.settings = settings
         self.history = history
         self.connection = None
+        self.has_diagnosis = False
+        self.active_warnings = set()
         root.title("MT5 エントリー診断")
         root.geometry("1110x710")
         root.minsize(720, 475)
@@ -101,6 +102,8 @@ class Dashboard:
         self.summary = tk.StringVar(
             value="診断待ち" if service else "MT5接続設定を入力してください"
         )
+        self.update_notice = tk.StringVar()
+        ttk.Label(root, textvariable=self.update_notice, padding=(12, 0)).pack(fill="x")
         ttk.Label(root, textvariable=self.summary, padding=(12, 0, 12, 8)).pack(
             fill="x"
         )
@@ -118,33 +121,74 @@ class Dashboard:
             view.pack(fill="both", expand=True)
             panes.add(pane, weight=1)
             self.views.append(view)
+        log_frame = ttk.LabelFrame(root, text="更新ログ", padding=6)
+        log_frame.pack(fill="x", padx=12, pady=(0, 12))
+        self.logs = tk.Text(log_frame, height=6, wrap="word", state="disabled")
+        log_scroll = ttk.Scrollbar(
+            log_frame, orient="vertical", command=self.logs.yview
+        )
+        self.logs.configure(yscrollcommand=log_scroll.set)
+        log_scroll.pack(side="right", fill="y")
+        self.logs.pack(fill="x", expand=True)
         root.protocol("WM_DELETE_WINDOW", self.close)
         root.after(
             0,
-            self.configure_connection
+            self.start_saved_connection
             if service is None
             else lambda: self.refresh(True),
         )
         root.after(5000, self.poll)
 
     def set_text(self, view, value):
+        if view.get("1.0", "end-1c") == value:
+            return
+        position = view.yview()[0] if value else 0
         view.configure(state="normal")
         view.delete("1.0", "end")
         view.insert("1.0", value)
         view.configure(state="disabled")
+        view.yview_moveto(position)
+
+    def append_log(self, message):
+        self.logs.configure(state="normal")
+        self.logs.insert("end", message + "\n")
+        if int(self.logs.index("end-1c").split(".")[0]) > 300:
+            self.logs.delete("1.0", "101.0")
+        self.logs.configure(state="disabled")
+        self.logs.see("end")
 
     def switch(self, _event):
         if self.service is None:
             return
         self.generation += 1
-        self.summary.set("銘柄の診断を更新中")
+        self.clear_diagnosis("銘柄の診断を更新中")
+        self.refresh(True)
+
+    def clear_diagnosis(self, message):
+        self.has_diagnosis = False
+        self.active_warnings.clear()
+        self.update_notice.set("")
+        self.summary.set(message)
         for view in self.views:
             self.set_text(view, "")
-        self.refresh(True)
 
     def poll(self):
         self.refresh(False)
         self.root.after(5000, self.poll)
+
+    def start_saved_connection(self):
+        try:
+            service = saved_connection_service(
+                preferences_path(), self.settings, self.history
+            )
+        except (OSError, ValueError):
+            self.configure_connection()
+            self.connection.error.set("保存済みの設定を確認し、接続してください。")
+            return
+        if service is None:
+            self.configure_connection()
+        else:
+            self.activate_connection(service)
 
     def configure_connection(self):
         if self.connection is not None or self.pending is not None:
@@ -160,9 +204,7 @@ class Dashboard:
 
     def activate_connection(self, service):
         self.service = service
-        self.summary.set("MT5に接続して診断中")
-        for view in self.views:
-            self.set_text(view, "")
+        self.clear_diagnosis("MT5に接続して診断中")
         self.refresh(True)
 
     def refresh(self, manual):
@@ -191,14 +233,44 @@ class Dashboard:
             logging.getLogger(__name__).error(
                 "診断更新失敗 type=%s", type(error).__name__
             )
-            self.summary.set("診断更新に失敗しました。実行ログを確認してください")
-            for view in self.views:
-                self.set_text(view, "診断不可")
+            reason = "診断更新に失敗しました。実行ログを確認してください"
+            self.append_log(reason)
+            if self.has_diagnosis:
+                self.update_notice.set(f"{reason}。以下は前回の診断です")
+            else:
+                self.summary.set(reason)
             return
         update = completed.result()
-        if update is None:
-            return
+        if update is not None:
+            self.render_update(update)
+
+    def render_update(self, update):
         result = update.result
+        warnings = list(result.warnings)
+        for direction in (result.buy, result.sell):
+            warnings.extend(
+                f"{direction.side}  {warning}"
+                for warning in direction.warnings
+                if warning not in result.warnings
+            )
+        if update.storage_warning:
+            warnings.append(update.storage_warning)
+        for warning in dict.fromkeys(warnings):
+            if warning not in self.active_warnings:
+                self.append_log(
+                    f"{local_time(result.at)}  {result.broker_symbol}  {warning}"
+                )
+        self.active_warnings = set(warnings)
+        has_details = bool(result.buy.components or result.sell.components)
+        if self.has_diagnosis and not has_details:
+            self.update_notice.set(
+                f"最新の診断不可 {local_time(result.at)}  前回の診断を表示中（理由は下部ログ）"
+            )
+            return
+        self.has_diagnosis = has_details
+        self.update_notice.set(
+            "参考診断  最終気配の時点で評価した結果です" if result.reference else ""
+        )
         quote = result.quote
         current = (
             f"Bid {price(quote.bid)} / Ask {price(quote.ask)}"
