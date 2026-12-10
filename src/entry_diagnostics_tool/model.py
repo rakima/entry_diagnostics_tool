@@ -1,9 +1,10 @@
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from math import isfinite
 from typing import Literal
 
 FRAMES = {"M5": 300, "M15": 900, "H1": 3600}
+MT5_QUOTE_CLOCK_TOLERANCE = timedelta(seconds=1)
 Side = Literal["BUY", "SELL"]
 
 

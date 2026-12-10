@@ -5,10 +5,17 @@ from . import scoring
 from .config import Settings, number
 from .indicators import calculate
 from .market_structure import pivots, progression, zones
-from .model import FRAMES, DataError, Diagnosis, Direction, Snapshot
+from .model import (
+    FRAMES,
+    MT5_QUOTE_CLOCK_TOLERANCE,
+    DataError,
+    Diagnosis,
+    Direction,
+    Snapshot,
+)
 from .trade_levels import stop_candidate, target_candidates
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 
 
 def grade(score):
@@ -98,10 +105,13 @@ def diagnose(snapshot: Snapshot, settings: Settings) -> Diagnosis:
         if quote.ask < quote.bid:
             raise DataError("AskがBidを下回っています")
         visible_quote = quote
+        tolerance = (
+            MT5_QUOTE_CLOCK_TOLERANCE if snapshot.source == "mt5" else timedelta(0)
+        )
         if (
-            not 0
-            <= (snapshot.at - quote.time).total_seconds()
-            <= rules.quote_age_seconds
+            not -tolerance
+            <= snapshot.at - quote.time
+            <= timedelta(seconds=rules.quote_age_seconds)
         ):
             raise DataError("気配値が古いか未来時刻です")
         if snapshot.price_basis != "bid":

@@ -209,3 +209,28 @@ def test_gaps_are_grouped_across_timeframes(market, settings):
     result = diagnose(replace(sample, bars=bars), settings)
     (gap,) = [warning for warning in result.warnings if "足間隔" in warning]
     assert all(frame in gap for frame in ("M5", "M15", "H1"))
+
+
+def test_mt5_quote_clock_tolerance_does_not_advance_bar_cutoff(market, settings):
+    sample = market()
+    m5 = sample.bars["M5"]
+    close_at = m5[-1].opened + timedelta(minutes=5)
+    sample = replace(
+        sample,
+        source="mt5",
+        at=close_at - timedelta(milliseconds=100),
+        quote=replace(sample.quote, time=close_at + timedelta(milliseconds=100)),
+        bars={
+            frame: (
+                replace(
+                    rows[0], opened=rows[0].opened - (rows[1].opened - rows[0].opened)
+                ),
+                *rows,
+            )
+            for frame, rows in sample.bars.items()
+        },
+    )
+    result = diagnose(sample, settings)
+    assert result.buy.score is not None
+    assert result.closed_at["M5"] == m5[-1].opened
+    assert diagnose(replace(sample, source="csv"), settings).buy.score is None

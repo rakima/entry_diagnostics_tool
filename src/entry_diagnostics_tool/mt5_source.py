@@ -2,7 +2,15 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from .model import FRAMES, Bar, DataError, Quote, Snapshot, finite_price
+from .model import (
+    FRAMES,
+    MT5_QUOTE_CLOCK_TOLERANCE,
+    Bar,
+    DataError,
+    Quote,
+    Snapshot,
+    finite_price,
+)
 
 
 @dataclass(frozen=True)
@@ -58,6 +66,7 @@ class FutureQuoteError(DataError):
             f" | 補正後の気配UTC={quote_at.isoformat(timespec='microseconds')}"
             f" | PC UTC={pc_at.isoformat(timespec='microseconds')}"
             f" | 差分（気配−PC）={delta:+.6f}秒"
+            f" | 許容差={MT5_QUOTE_CLOCK_TOLERANCE.total_seconds():g}秒"
         )
 
 
@@ -115,7 +124,7 @@ class MT5Source:
                 frames, open_m5 = self._bars(mt5, config.broker_symbol)
                 quote, raw_ms = self._quote(mt5, config.broker_symbol)
                 at = self.clock()
-                if quote.time > at:
+                if quote.time - at > MT5_QUOTE_CLOCK_TOLERANCE:
                     raise FutureQuoteError(raw_ms, quote.time, at)
                 end_m5 = open_m5 + timedelta(seconds=FRAMES["M5"])
                 if open_m5 <= start.time <= quote.time < end_m5:

@@ -136,11 +136,29 @@ def test_mt5_stale_quote_returns_as_of_reference_then_recovers(
     assert live is not None and not live.result.reference
 
 
+@pytest.mark.parametrize("future_us", [168182, 1000000])
+def test_mt5_small_clock_skew_allows_current_diagnosis(
+    market, settings, tmp_path, future_us
+):
+    sample = market()
+    gateway = Gateway(sample, offset=7200)
+    source = fake_source(sample, settings, gateway=gateway)
+    pc_at = sample.at - timedelta(microseconds=future_us)
+    source.clock = lambda: pc_at
+    service = DiagnosticService(source, settings, History(tmp_path / "history.sqlite3"))
+    update = service.update("USTEC", manual=True)
+    assert update.result.at == pc_at
+    assert update.result.quote.time == sample.at
+    assert not update.result.reference
+    assert update.result.buy.score is not None
+    assert update.result.sell.score is not None
+
+
 def test_mt5_future_quote_details_and_deduplication(market, settings, tmp_path):
     sample = market()
     gateway = Gateway(sample, offset=7200)
     source = fake_source(sample, settings, gateway=gateway)
-    source.clock = lambda: sample.at - timedelta(milliseconds=125)
+    source.clock = lambda: sample.at - timedelta(milliseconds=1125)
     history = History(tmp_path / "history.sqlite3")
     service = DiagnosticService(source, settings, history)
     first = service.update("USTEC", manual=False)
@@ -150,12 +168,13 @@ def test_mt5_future_quote_details_and_deduplication(market, settings, tmp_path):
     assert "MT5受信時刻（未補正）=2026-12-09T17:00:05.000" in warning
     assert "適用オフセット=+7200秒" in warning
     assert "補正後の気配UTC=2026-12-09T15:00:05.000000+00:00" in warning
-    assert "PC UTC=2026-12-09T15:00:04.875000+00:00" in warning
-    assert "差分（気配−PC）=+0.125000秒" in warning
-    source.clock = lambda: sample.at - timedelta(milliseconds=250)
+    assert "PC UTC=2026-12-09T15:00:03.875000+00:00" in warning
+    assert "差分（気配−PC）=+1.125000秒" in warning
+    assert "許容差=1秒" in warning
+    source.clock = lambda: sample.at - timedelta(milliseconds=1250)
     assert service.update("USTEC", manual=False) is None
     manual = service.update("USTEC", manual=True)
-    assert "差分（気配−PC）=+0.250000秒" in manual.result.warnings[0]
+    assert "差分（気配−PC）=+1.250000秒" in manual.result.warnings[0]
 
 
 def test_clock_overlap_fails_closed(market):
