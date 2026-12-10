@@ -63,8 +63,9 @@ def saved_connection_service(path, settings, history):
     return connection_service(saved, saved["clock"], settings, history)
 
 
-class ConnectionDialog:
-    def __init__(self, root, settings, history, on_connect):
+class ConnectionForm(ttk.Frame):
+    def __init__(self, parent, settings, history, on_connect):
+        super().__init__(parent, padding=16)
         path = preferences_path()
         try:
             saved = load_preferences(path)
@@ -74,15 +75,8 @@ class ConnectionDialog:
             load_message = (
                 "保存済みの接続設定を読み込めません。設定を入力してください。"
             )
-        self.window = window = tk.Toplevel(root)
-        window.title("MT5接続設定")
-        window.transient(root)
-        window.grab_set()
-        window.bind("<Escape>", lambda _event: window.destroy())
-        form = ttk.Frame(window, padding=16)
-        form.pack(fill="both", expand=True)
+        form = self
         form.columnconfigure(1, weight=1)
-        form.rowconfigure(7, weight=1)
         self.values = {}
         for row, (key, label, initial) in enumerate(
             (
@@ -103,7 +97,7 @@ class ConnectionDialog:
         ):
             ttk.Label(form, text=label).grid(row=row, column=0, sticky="w", pady=3)
             value = self.values[key] = tk.StringVar(
-                master=window, value=saved.get(key, initial)
+                master=self, value=saved.get(key, initial)
             )
             ttk.Entry(form, textvariable=value, width=46).grid(
                 row=row, column=1, sticky="ew", padx=8
@@ -119,7 +113,7 @@ class ConnectionDialog:
         self.clock = tk.Text(form, width=64, height=4, wrap="none")
         self.clock.insert("1.0", saved.get("clock", ""))
         self.clock.grid(row=7, column=0, columnspan=3, sticky="nsew", pady=(4, 8))
-        self.error = tk.StringVar(master=window, value=load_message)
+        self.error = tk.StringVar(master=self, value=load_message)
         ttk.Label(form, textvariable=self.error, wraplength=550).grid(
             row=8, column=0, columnspan=3, sticky="w"
         )
@@ -142,19 +136,17 @@ class ConnectionDialog:
                 messagebox.showwarning(
                     "MT5接続設定",
                     "今回の設定で診断を開始します。接続設定を保存できませんでした。",
-                    parent=window,
+                    parent=self,
                 )
-            window.destroy()
+            self.error.set("")
             on_connect(service)
 
-        ttk.Button(form, text="キャンセル", command=window.destroy).grid(
-            row=9, column=1, sticky="e", padx=8
-        )
-        ttk.Button(form, text="接続して診断", command=connect).grid(row=9, column=2)
+        self.connect_button = ttk.Button(form, text="接続して診断", command=connect)
+        self.connect_button.grid(row=9, column=2)
 
     def browse(self):
         path = filedialog.askopenfilename(
-            parent=self.window,
+            parent=self,
             title="MT5端末を選択",
             filetypes=[("MT5端末", "terminal64.exe")],
         )

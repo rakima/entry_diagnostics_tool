@@ -10,7 +10,7 @@ from tkinter import ttk
 from zoneinfo import ZoneInfo
 
 from .config import load_settings
-from .connection_dialog import ConnectionDialog, saved_connection_service
+from .connection_dialog import ConnectionForm, saved_connection_service
 from .connection_preferences import preferences_path
 from .csv_source import CSVSource, timestamp
 from .mt5_source import ClockPeriod, MT5Source
@@ -68,7 +68,6 @@ class Dashboard:
         self.generation = 0
         self.settings = settings
         self.history = history
-        self.connection = None
         self.has_diagnosis = False
         self.active_warnings = set()
         root.title("MT5 エントリー診断")
@@ -107,7 +106,19 @@ class Dashboard:
         ttk.Label(root, textvariable=self.summary, padding=(12, 0, 12, 8)).pack(
             fill="x"
         )
-        panes = ttk.Panedwindow(root, orient="horizontal")
+        self.tabs = ttk.Notebook(root)
+        self.tabs.pack(fill="both", expand=True, padx=12, pady=(0, 12))
+        details = ttk.Frame(self.tabs)
+        self.tabs.add(details, text="診断詳細")
+        self.settings_tab = ttk.Frame(self.tabs)
+        self.tabs.add(self.settings_tab, text="設定")
+        self.connection_form = None
+        if settings is not None:
+            self.connection_form = ConnectionForm(
+                self.settings_tab, settings, history, self.activate_connection
+            )
+            self.connection_form.pack(fill="x")
+        panes = ttk.Panedwindow(details, orient="horizontal")
         panes.pack(fill="both", expand=True, padx=12, pady=(0, 12))
         self.views = []
         for name in ("BUY", "SELL"):
@@ -121,7 +132,7 @@ class Dashboard:
             view.pack(fill="both", expand=True)
             panes.add(pane, weight=1)
             self.views.append(view)
-        log_frame = ttk.LabelFrame(root, text="更新ログ", padding=6)
+        log_frame = ttk.LabelFrame(details, text="更新ログ", padding=6)
         log_frame.pack(fill="x", padx=12, pady=(0, 12))
         self.logs = tk.Text(log_frame, height=6, wrap="word", state="disabled")
         log_scroll = ttk.Scrollbar(
@@ -183,7 +194,7 @@ class Dashboard:
             )
         except (OSError, ValueError):
             self.configure_connection()
-            self.connection.error.set("保存済みの設定を確認し、接続してください。")
+            self.connection_form.error.set("保存済みの設定を確認し、接続してください。")
             return
         if service is None:
             self.configure_connection()
@@ -191,32 +202,22 @@ class Dashboard:
             self.activate_connection(service)
 
     def configure_connection(self):
-        if self.connection is not None or self.pending is not None:
-            return
-        self.connection = ConnectionDialog(
-            self.root, self.settings, self.history, self.activate_connection
-        )
-        self.connection.window.bind("<Destroy>", self.connection_closed)
-
-    def connection_closed(self, event):
-        if self.connection is not None and event.widget == self.connection.window:
-            self.connection = None
+        self.tabs.select(self.settings_tab)
 
     def activate_connection(self, service):
         self.service = service
+        self.tabs.select(0)
         self.clear_diagnosis("MT5に接続して診断中")
         self.refresh(True)
 
     def refresh(self, manual):
-        if (
-            self.service is None
-            or self.pending is not None
-            or self.connection is not None
-        ):
+        if self.service is None or self.pending is not None:
             return
         symbol = "JP225" if self.symbol.get() == "JP225" else "USTEC"
         self.pending = self.executor.submit(self.service.update, symbol, manual=manual)
         self.button.state(["disabled"])
+        if self.connection_form is not None:
+            self.connection_form.connect_button.state(["disabled"])
         self.root.after(50, self.finish, self.generation)
 
     def finish(self, generation):
@@ -225,6 +226,8 @@ class Dashboard:
             return
         completed, self.pending = self.pending, None
         self.button.state(["!disabled"])
+        if self.connection_form is not None:
+            self.connection_form.connect_button.state(["!disabled"])
         if generation != self.generation:
             self.refresh(True)
             return
@@ -353,5 +356,10 @@ def main():
     if market is None:
         Dashboard(root, settings=settings, history=history)
     else:
-        Dashboard(root, DiagnosticService(market, settings, history))
+        Dashboard(
+            root,
+            DiagnosticService(market, settings, history),
+            settings=settings,
+            history=history,
+        )
     root.mainloop()
