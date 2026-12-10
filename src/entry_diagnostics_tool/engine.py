@@ -8,7 +8,7 @@ from .market_structure import pivots, progression, zones
 from .model import FRAMES, DataError, Diagnosis, Direction, Snapshot
 from .trade_levels import stop_candidate, target_candidates
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 
 
 def grade(score):
@@ -159,12 +159,18 @@ def diagnose(snapshot: Snapshot, settings: Settings) -> Diagnosis:
         warnings.append("ATRが通常範囲を外れています")
     if not session.preferred(snapshot.at):
         warnings.append("設定された優先時間帯の外です")
-    for frame, values in bars.items():
+    gaps = [
+        frame
+        for frame, values in bars.items()
         if any(
             (bar.opened - prev.opened).total_seconds() > FRAMES[frame]
             for prev, bar in itertools.pairwise(values)
-        ):
-            warnings.append(f"{frame}の足に間隔の空きがあります（休場・欠損を含む）")
+        )
+    ]
+    if gaps:
+        warnings.append(
+            f"履歴に足間隔の空きあり（{', '.join(gaps)}）。休場または欠損の可能性"
+        )
     directions = [
         evaluate(
             side,
@@ -181,12 +187,7 @@ def diagnose(snapshot: Snapshot, settings: Settings) -> Diagnosis:
         )
         for side, sign, entry in (("BUY", 1, quote.ask), ("SELL", -1, quote.bid))
     ]
-    if all(item.score is None for item in directions):
-        status = "unavailable"
-    elif any(item.status != "ok" for item in directions):
-        status = "warning"
-    else:
-        status = "ok"
+    status = "warning" if any(item.status != "ok" for item in directions) else "ok"
     return Diagnosis(
         snapshot.symbol,
         snapshot.broker_symbol,
@@ -279,21 +280,17 @@ def evaluate(
     if trend_fit == 0:
         warnings.append("M5の順方向トレンドが未確認")
     if stop is None:
-        warnings.append(reason)
+        warnings.append(f"有効なSLなし。SLとRR・TPは0点  {reason}")
     elif not targets:
         warnings.append("有効な構造TPなし")
     elif targets[0].obstacle_strength >= rules.strong_obstacle:
         warnings.append("主要TPの手前に強い支持抵抗帯あり")
-    score = (
-        min(100, round(sum(item.points for item in components)))
-        if stop is not None
-        else None
-    )
+    score = min(100, round(sum(item.points for item in components)))
     return Direction(
         side,
-        "unavailable" if score is None else ("warning" if warnings else "ok"),
+        "warning" if warnings else "ok",
         score,
-        grade(score) if score is not None else None,
+        grade(score),
         components,
         entry,
         stop,
