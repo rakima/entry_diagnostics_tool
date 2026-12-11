@@ -36,6 +36,7 @@ class Snapshot:
     price_basis: str = "bid"
     event_risk: Literal["unknown", "clear", "risk"] = "unknown"
     reference: bool = False
+    oanda_japan_daily_break: bool = False
 
 
 @dataclass(frozen=True)

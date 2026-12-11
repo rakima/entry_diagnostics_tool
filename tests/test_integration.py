@@ -108,11 +108,33 @@ def test_mt5_normalizes_timestamps_ignores_forming_and_checks_identity(
     source = fake_source(sample, settings, gateway=gateway)
     normalized = source.read("USTEC", settings.symbols["USTEC"])
     assert normalized.bars == sample.bars and normalized.quote == sample.quote
+    assert not normalized.oanda_japan_daily_break
     assert gateway.closed == 1
     wrong_account = fake_source(sample, settings, gateway=gateway, expected=456)
     with pytest.raises(DataError, match="照合"):
         wrong_account.read("USTEC", settings.symbols["USTEC"])
     assert gateway.closed == 2
+
+
+def test_mt5_verified_oanda_server_marks_daily_break_profile(market, settings):
+    sample = market()
+    gateway = Gateway(sample)
+    server = "OANDA-Japan MT5 fixture"
+    gateway.account_info = lambda: SimpleNamespace(login=123, server=server)
+    source = MT5Source(
+        "explicit-terminal.exe",
+        123,
+        server,
+        (
+            ClockPeriod(
+                sample.at - timedelta(days=30), sample.at + timedelta(days=1), 0
+            ),
+        ),
+        settings.rules,
+        gateway=gateway,
+        clock=lambda: sample.at,
+    )
+    assert source.read("USTEC", settings.symbols["USTEC"]).oanda_japan_daily_break
 
 
 def test_mt5_stale_quote_returns_as_of_reference_then_recovers(

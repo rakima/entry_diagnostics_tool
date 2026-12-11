@@ -1,5 +1,6 @@
 import itertools
 from datetime import UTC, timedelta
+from zoneinfo import ZoneInfo
 
 from . import scoring
 from .config import Settings, number
@@ -15,7 +16,7 @@ from .model import (
 )
 from .trade_levels import stop_candidate, target_candidates
 
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 
 
 def grade(score):
@@ -56,8 +57,36 @@ def utc(value):
     return value.astimezone(UTC)
 
 
+def daily_break_bounds(snapshot):
+    if (
+        snapshot.source != "mt5"
+        or not snapshot.oanda_japan_daily_break
+        or snapshot.reference
+        or snapshot.broker_symbol not in {"US100", "USTEC", "JP225"}
+    ):
+        return None
+    eastern = snapshot.at.astimezone(ZoneInfo("America/New_York"))
+    if eastern.weekday() >= 4:
+        return None
+    close = eastern.replace(hour=16, minute=59, second=0, microsecond=0).astimezone(UTC)
+    reopen = eastern.replace(hour=18, minute=1, second=0, microsecond=0).astimezone(UTC)
+    if snapshot.at < reopen or snapshot.quote.time < reopen:
+        return None
+    return close, reopen
+
+
+def next_bar_end(at, seconds):
+    hour = at.replace(minute=0, second=0, microsecond=0)
+    elapsed = at - hour
+    span = timedelta(seconds=seconds)
+    return hour + (elapsed // span + 1) * span
+
+
 def closed_bars(snapshot, rules):
     result = {}
+    carried = {}
+    daily_break = daily_break_bounds(snapshot)
+    grace = timedelta(seconds=rules.bar_delay_seconds)
     for frame, seconds in FRAMES.items():
         span = timedelta(seconds=seconds)
         data = snapshot.bars.get(frame, ())
@@ -79,11 +108,21 @@ def closed_bars(snapshot, rules):
                 <= bar.high
             ):
                 raise DataError(f"{frame}のOHLCが不正です")
-        lag = (snapshot.at - (eligible[-1].opened + span)).total_seconds()
-        if lag >= seconds + rules.bar_delay_seconds:
+        last_end = eligible[-1].opened + span
+        if daily_break:
+            close, reopen = daily_break
+            first_end = next_bar_end(reopen, seconds)
+            if (
+                last_end == next_bar_end(close, seconds)
+                and snapshot.at < first_end + grace
+            ):
+                carried[frame] = last_end
+                result[frame] = tuple(eligible)
+                continue
+        if snapshot.at - last_end >= span + grace:
             raise DataError(f"{frame}の最新確定足が古いか取得できません")
         result[frame] = tuple(eligible)
-    return result
+    return result, carried
 
 
 def diagnose(snapshot: Snapshot, settings: Settings) -> Diagnosis:
@@ -118,7 +157,7 @@ def diagnose(snapshot: Snapshot, settings: Settings) -> Diagnosis:
             raise DataError("足の価格基準としてBidの確認が必要です")
         if snapshot.event_risk not in ("unknown", "clear", "risk"):
             raise DataError("経済イベントの状態が不正です")
-        bars = closed_bars(snapshot, rules)
+        bars, carried = closed_bars(snapshot, rules)
         closed_at = {
             frame: values[-1].opened + timedelta(seconds=FRAMES[frame])
             for frame, values in bars.items()
@@ -155,6 +194,13 @@ def diagnose(snapshot: Snapshot, settings: Settings) -> Diagnosis:
         snapshot.at,
     )
     warnings = []
+    if carried:
+        jst = ZoneInfo("Asia/Tokyo")
+        labels = ", ".join(
+            f"{frame} {end.astimezone(jst):%Y-%m-%d %H:%M} JST"
+            for frame, end in carried.items()
+        )
+        warnings.append(f"日次休場をまたいだため、休場前の確定足を使用中（{labels}）")
     if snapshot.reference:
         warnings.append("最新気配の鮮度不足。最終気配時点の参考診断です")
     if snapshot.event_risk != "clear":

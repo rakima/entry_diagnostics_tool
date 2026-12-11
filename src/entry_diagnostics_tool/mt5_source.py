@@ -143,6 +143,9 @@ class MT5Source:
                         frames,
                         finite_price(info.trade_tick_size),
                         reference=reference,
+                        oanda_japan_daily_break=self.identity[1]
+                        .casefold()
+                        .startswith("oanda-japan"),
                     )
             raise DataError(
                 "取得中にM5が切り替わったか、気配値と形成中の足の時刻が一致しません"
