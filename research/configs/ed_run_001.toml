@@ -1,0 +1,23 @@
+[inputs]
+US100 = "research/data/raw/US100_M1_clean.csv"
+JP225 = "research/data/raw/JP225_M1_clean.csv"
+
+[data]
+# Explicit decisions are required to enable processing.
+time_basis = "unconfirmed"  # utc or server_intervals
+timestamp_semantics = "unconfirmed"  # open
+price_basis = "unconfirmed"  # verified_bid or assumed_bid
+long_gap_minutes = 4320
+coverage = [1.0, 0.90]  # independent populations
+
+[market.US100]
+[market.JP225]
+# Set tick_size separately for each symbol after checking broker metadata.
+
+[execution]
+spread_atr = [0.0, 0.025, 0.05, 0.10, 0.20]
+slippage = 0.0
+commission = 0.0
+seed = 104729
+bootstrap_draws = 399
+minimum_blocks = 12
