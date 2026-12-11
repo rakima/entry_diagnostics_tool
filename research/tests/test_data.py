@@ -2,7 +2,15 @@ from dataclasses import replace
 
 import pytest
 
-from research.ed_run_001.data import Minute, aggregate, audit, normalize, read_minutes
+from research.ed_run_001.data import (
+    OOS,
+    Minute,
+    aggregate,
+    audit,
+    classify_gap,
+    normalize,
+    read_minutes,
+)
 
 
 def test_ohlc_coverage_and_close_times():
@@ -44,3 +52,26 @@ def test_explicit_server_period_and_ambiguous_fold():
     )
     with pytest.raises(ValueError, match="ambiguous"):
         normalize(value, "server_intervals", ((0, 400, 7200), (400, 2000, 6600)))
+
+
+def test_gap_classification_requires_a_verified_complete_interval():
+    session = [(60, 600, "daily_break")]
+    assert classify_gap(0, 600, "utc", (), session, 100) == "daily_break"
+    assert classify_gap(0, 660, "utc", (), session, 100) == "unclassified"
+    assert classify_gap(0, 600, "unconfirmed", (), session, 100) == "unclassified"
+    assert classify_gap(0, 120, "utc", (), (), 100) == "short_unclassified"
+
+
+def test_normalized_minute_input_seals_first_oos_minute(tmp_path):
+    path = tmp_path / "oos.csv"
+    path.write_text(
+        "timestamp,open,high,low,close,tick_volume,volume\n"
+        "2026-01-01 01:59,10,11,9,10,2,0\n"
+        "2026-01-01 02:00,20,21,19,20,2,0\n"
+        "2026-01-01 02:01,30,31,29,30,2,0\n",
+        encoding="utf-8",
+    )
+    rows = list(
+        read_minutes(path, "server_intervals", ((OOS - 3600, OOS + 3600, 7200),), OOS)
+    )
+    assert [row.time for row in rows] == [OOS - 60]

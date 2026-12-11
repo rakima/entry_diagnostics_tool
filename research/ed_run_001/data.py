@@ -76,7 +76,7 @@ def inspect_csv(path):
             yield minute, missing, error
 
 
-def audit(path, long_gap_minutes):
+def audit(path, long_gap_minutes, *, on_gap=None):
     counts = Counter()
     covered = {frame: Counter() for frame in PERIODS}
     previous = None
@@ -99,6 +99,8 @@ def audit(path, long_gap_minutes):
             counts["gap_over_1m"] += delta > MINUTE
             counts["long_gap"] += delta >= long_gap_minutes * MINUTE
             largest = max(largest, delta)
+            if on_gap is not None and delta > MINUTE:
+                on_gap(previous, t, delta // MINUTE)
         previous = t
         if t in seen:
             counts["duplicates"] += 1
@@ -161,6 +163,23 @@ def normalize(minute, mode, periods):
     if len(matches) != 1:
         raise ValueError("Source timestamp has missing or ambiguous UTC mapping")
     return Minute(matches[0], minute.open, minute.high, minute.low, minute.close)
+
+
+def classify_gap(before, after, mode, periods, closures, long_minutes):
+    """Classify only fully covered gaps using explicitly verified UTC closures."""
+    if after - before >= long_minutes * MINUTE:
+        return "long_blank"
+    if closures and mode in {"utc", "server_intervals"}:
+        try:
+            first = normalize(Minute(before, 1, 1, 1, 1), mode, periods).time + MINUTE
+            last = normalize(Minute(after, 1, 1, 1, 1), mode, periods).time
+        except ValueError:
+            pass
+        else:
+            for start, end, kind in closures:
+                if start <= first < last <= end:
+                    return kind
+    return "short_unclassified" if after - before <= 5 * MINUTE else "unclassified"
 
 
 def read_minutes(path, mode, periods, end):

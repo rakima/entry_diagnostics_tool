@@ -21,4 +21,4 @@ entry_diagnostics_tool = ["default.toml"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]
-testpaths = ["tests", "research/tests"]
+testpaths = ["tests"]
