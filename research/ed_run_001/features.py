@@ -259,6 +259,7 @@ def feature_rows(
     end,
     *,
     candidate_times=None,
+    production_clock=False,
 ):
     if not 0 < coverage <= 1 or end > OOS:
         raise ValueError("Invalid coverage or final OOS access")
@@ -335,11 +336,12 @@ def feature_rows(
             snapshot = Snapshot(
                 production_symbol,
                 broker,
-                "research",
+                "mt5" if production_clock else "research",
                 utc(at),
                 Quote(utc(at), candle.close, candle.close + spread),
                 history,
                 tick_size,
+                oanda_japan_daily_break=production_clock,
             )
             result = engine.diagnose(snapshot, settings)
             for direction in (result.buy, result.sell):

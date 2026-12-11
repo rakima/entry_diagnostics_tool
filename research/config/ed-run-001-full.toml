@@ -1,0 +1,15 @@
+# Source inputs for the eventual full research run. Use --trial for bounded qualification tests.
+direct = "research/data/processed/ed-run-001-full-direct"
+bootstrap_draws = 2000
+minimum_blocks = 20
+seed = 104729
+
+[market.US100]
+m1 = "research/data/raw/US100_M1_clean.csv"
+tick_size = 0.1
+verified_closures = []
+
+[market.JP225]
+m1 = "research/data/raw/JP225_M1_clean.csv"
+tick_size = 0.1
+verified_closures = []
