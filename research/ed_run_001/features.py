@@ -49,17 +49,40 @@ def stable_id(symbol, at):
 
 
 class BarBook:
-    def __init__(self, minutes, long_gap):
+    def __init__(
+        self,
+        minutes,
+        long_gap,
+        *,
+        verified_closures=(),
+        observed_gaps=(),
+        direct_candles=None,
+    ):
         self.minutes = {minute.time: minute for minute in minutes}
+        self.gaps = {}
+        for left, right in pairwise(minutes):
+            if right.time - left.time < long_gap:
+                continue
+            first = left.time + MINUTE
+            if any(
+                start <= first < right.time <= end for start, end in verified_closures
+            ):
+                self.gaps[right.time] = "verified_closure"
+            elif (first, right.time) in observed_gaps:
+                self.gaps[right.time] = "observed_market_gap"
+            else:
+                self.gaps[right.time] = "unknown_long_gap"
         self.segments = [
-            right.time
-            for left, right in pairwise(minutes)
-            if right.time - left.time >= long_gap
+            end for end, status in self.gaps.items() if status == "unknown_long_gap"
         ]
-        self.candles = {
-            frame: tuple(aggregate(minutes, duration))
-            for frame, duration in PERIODS.items()
-        }
+        self.candles = (
+            direct_candles
+            if direct_candles is not None
+            else {
+                frame: tuple(aggregate(minutes, duration))
+                for frame, duration in PERIODS.items()
+            }
+        )
 
     def windows(self, coverage):
         return {
@@ -225,7 +248,18 @@ def score_fields(direction, rules, atr, spread):
     }
 
 
-def feature_rows(book, symbol, settings, coverage, spreads, tick_size, start, end):
+def feature_rows(
+    book,
+    symbol,
+    settings,
+    coverage,
+    spreads,
+    tick_size,
+    start,
+    end,
+    *,
+    candidate_times=None,
+):
     if not 0 < coverage <= 1 or end > OOS:
         raise ValueError("Invalid coverage or final OOS access")
     rules = settings.rules
@@ -236,6 +270,8 @@ def feature_rows(book, symbol, settings, coverage, spreads, tick_size, start, en
     for candle in book.candles["M5"]:
         at = candle.bar_close_time
         if not start <= at < end:
+            continue
+        if candidate_times is not None and at not in candidate_times:
             continue
         history = {
             frame: book.history(at, frame, windows, rules.warmup) for frame in PERIODS

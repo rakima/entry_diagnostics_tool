@@ -167,8 +167,6 @@ def normalize(minute, mode, periods):
 
 def classify_gap(before, after, mode, periods, closures, long_minutes):
     """Classify only fully covered gaps using explicitly verified UTC closures."""
-    if after - before >= long_minutes * MINUTE:
-        return "long_blank"
     if closures and mode in {"utc", "server_intervals"}:
         try:
             first = normalize(Minute(before, 1, 1, 1, 1), mode, periods).time + MINUTE
@@ -179,6 +177,8 @@ def classify_gap(before, after, mode, periods, closures, long_minutes):
             for start, end, kind in closures:
                 if start <= first < last <= end:
                     return kind
+    if after - before >= long_minutes * MINUTE:
+        return "long_blank"
     return "short_unclassified" if after - before <= 5 * MINUTE else "unclassified"
 
 
