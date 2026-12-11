@@ -153,7 +153,9 @@ def trade_stats(rows, side, entry, spread, stop, target, commission, slippage):
     }
 
 
-def label_rows(feature, minutes, commission, slippage, end):
+def label_rows(
+    feature, minutes, commission, slippage, end, *, until_exit=False, blocked_gaps=()
+):
     if end > OOS:
         raise ValueError("Final OOS access is forbidden")
     at = feature["decision_time"]
@@ -220,7 +222,16 @@ def label_rows(feature, minutes, commission, slippage, end):
         for multiple in (*ATR_TARGETS, None):
             method = "fixed_atr" if multiple is not None else "structure"
             model = {**row, "method": method, "target_atr": multiple}
-            if reason:
+            prefix_only = (
+                until_exit
+                and reason == "missing_minute"
+                and atr
+                and entry is not None
+                and not any(
+                    at < right and left < boundary for left, right in blocked_gaps
+                )
+            )
+            if reason and not prefix_only:
                 yield {**model, "label_valid": False, "invalid_reason": reason}
                 continue
             stop = entry - sign * atr if multiple is not None else feature.get("sl")
@@ -237,16 +248,26 @@ def label_rows(feature, minutes, commission, slippage, end):
                     "invalid_reason": "structure_unavailable",
                 }
                 continue
-            yield {
-                **model,
-                **trade_stats(
-                    paths[:horizon],
-                    side,
-                    entry,
-                    spread,
-                    stop,
-                    target,
-                    commission,
-                    slippage,
-                ),
-            }
+            outcome = trade_stats(
+                paths[:horizon],
+                side,
+                entry,
+                spread,
+                stop,
+                target,
+                commission,
+                slippage,
+            )
+            if prefix_only:
+                if not outcome.get("label_valid"):
+                    yield {**model, **outcome}
+                    continue
+                if outcome["exit_reason"] not in {"sl", "tp"}:
+                    yield {
+                        **model,
+                        "label_valid": False,
+                        "invalid_reason": "missing_before_exit",
+                    }
+                    continue
+                outcome["post_exit_missing"] = True
+            yield {**model, **outcome}
