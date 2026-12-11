@@ -7,6 +7,7 @@ import time
 import tomllib
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from itertools import groupby
 from pathlib import Path
@@ -32,6 +33,8 @@ from .data import (
 from .features import FEATURE_SCHEMA, BarBook, feature_rows
 from .labels import LABEL_SCHEMA, label_rows
 from .pilot02 import baseline, regimes
+from .structure_trace import KEYS as TRACE_KEYS
+from .structure_trace import TRACE_SCHEMA, validate_trace
 
 VERSION = b"2"
 START = int(datetime(2021, 1, 1, tzinfo=UTC).timestamp())
@@ -249,7 +252,17 @@ def price_path(path, start, end):
 
 
 def features_for(
-    minutes, candles, resets, symbol, settings, tick, start, end, *, share=True
+    minutes,
+    candles,
+    resets,
+    symbol,
+    settings,
+    tick,
+    start,
+    end,
+    *,
+    share=True,
+    trace_structure=False,
 ):
     p_book = native_book(minutes, candles)
     s_book = native_book(minutes, candles, resets)
@@ -272,7 +285,9 @@ def features_for(
         return False
 
     def rows(book):
-        yield from feature_rows(book, *args, production_clock=True)
+        yield from feature_rows(
+            book, *args, production_clock=True, trace_structure=trace_structure
+        )
 
     if not share:
         mixed = zip(rows(p_book), rows(s_book), strict=True)
@@ -362,10 +377,12 @@ def run_partition(
     closures,
     key,
     share,
+    trace_structure=True,
 ):
     folder.mkdir(parents=True, exist_ok=True)
     features = folder / "features.parquet"
     labels = folder / "labels.parquet"
+    structure = folder / "structure_candidates.parquet"
     output = {"partition": folder.name, "symbol": symbol}
     started = time.perf_counter()
     for name, destination, schema in (
@@ -377,9 +394,17 @@ def run_partition(
         stage_key = {**key, "stage": name}
         if name == "labels":
             stage_key["features_sha256"] = sha256(features)
-        cached = cache_hit(marker, stage_key, (destination,))
+        with_trace = name == "features" and trace_structure
+        paths = (destination, structure) if with_trace else (destination,)
+        cached = cache_hit(marker, stage_key, paths)
         if not cached:
-            with CheckedWriter(destination, schema) as writer:
+            trace_context = (
+                CheckedWriter(structure, TRACE_SCHEMA) if with_trace else nullcontext()
+            )
+            with (
+                CheckedWriter(destination, schema) as writer,
+                trace_context as trace_writer,
+            ):
                 if name == "features":
                     minutes = price_path(path, start - 5 * MINUTE, end)
                     for row in features_for(
@@ -392,7 +417,22 @@ def run_partition(
                         start,
                         end,
                         share=share,
+                        trace_structure=with_trace,
                     ):
+                        details = row.pop("_structure_trace", None)
+                        if trace_writer is not None:
+                            trace_row = {field: row[field] for field in TRACE_KEYS}
+                            trace_row.update(
+                                details
+                                if details is not None
+                                else {
+                                    "status": "not_evaluated",
+                                    "reason": row.get("exclusion"),
+                                    "tp_trace": [],
+                                }
+                            )
+                            validate_trace(trace_row)
+                            trace_writer.append(trace_row)
                         writer.append(row)
                 else:
                     minutes = price_path(path, start, min(end + MAX_PATH, label_end))
@@ -418,12 +458,18 @@ def run_partition(
                             previous = signature
                         for row in previous_labels:
                             writer.append({**row, "population": feature["population"]})
-            mark(marker, stage_key, (destination,))
+            mark(marker, stage_key, paths)
         output[name] = {
             "seconds": time.perf_counter() - stage,
             "cached": cached,
             "rows": pq.ParquetFile(destination).metadata.num_rows,
             "bytes": destination.stat().st_size,
+        }
+    if trace_structure:
+        output["structure_candidates"] = {
+            "rows": pq.ParquetFile(structure).metadata.num_rows,
+            "bytes": structure.stat().st_size,
+            "sha256": sha256(structure),
         }
     output["seconds"] = time.perf_counter() - started
     return output, (features, labels)
@@ -673,7 +719,11 @@ def schema_key():
 
     return {
         name: hashlib.sha256(schema.serialize().to_pybytes()).hexdigest()
-        for name, schema in (("features", FEATURE_V2), ("labels", LABEL_V2))
+        for name, schema in (
+            ("features", FEATURE_V2),
+            ("labels", LABEL_V2),
+            ("structure_candidates", TRACE_SCHEMA),
+        )
     }
 
 
@@ -681,10 +731,16 @@ def run(args):
     cfg = tomllib.loads(args.config.read_text(encoding="utf-8"))
     start, end = timestamp(args.start), timestamp(args.end)
     pieces = tuple(partitions(start, end, not args.combined))
+    trace_structure = not getattr(args, "no_structure_trace", False)
     if args.trial:
         if end - start > 14 * 86400:
             raise ValueError("Trial interval must be at most 14 days")
-    elif (start, end) != (START, OOS) or args.combined or args.no_share:
+    elif (
+        (start, end) != (START, OOS)
+        or args.combined
+        or args.no_share
+        or not trace_structure
+    ):
         raise ValueError(
             "Full mode requires the registered interval and year partitions"
         )
@@ -703,6 +759,7 @@ def run(args):
         "window": [start, end],
         "split": not args.combined,
         "sharing": not args.no_share,
+        "trace_structure": trace_structure,
         "code": {
             p.as_posix(): sha256(p)
             for p in [
@@ -763,6 +820,7 @@ def run(args):
                 closures,
                 {**key, "partition": [left, right]},
                 not args.no_share,
+                trace_structure,
             )
             report["direct_read_seconds"] = loading
             reports.append(report)
@@ -794,6 +852,9 @@ def main():
     mode.add_argument("--full", action="store_true")
     parser.add_argument("--combined", action="store_true")
     parser.add_argument("--no-share", action="store_true")
+    parser.add_argument(
+        "--no-structure-trace", action="store_true", help="Trial benchmark only"
+    )
     parser.add_argument("--symbol", choices=SYMBOLS)
     run(parser.parse_args())
 

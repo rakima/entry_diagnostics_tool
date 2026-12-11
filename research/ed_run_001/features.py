@@ -12,6 +12,7 @@ from entry_diagnostics_tool.market_structure import pivots, progression, zones
 from entry_diagnostics_tool.model import Bar, Quote, Snapshot
 
 from .data import MINUTE, OOS, PERIODS, aggregate
+from .structure_trace import describe_structure
 
 FEATURE_IDS = tuple(f"F{index:02d}" for index in range(1, 24))
 FEATURE_SCHEMA = pa.schema(
@@ -260,6 +261,7 @@ def feature_rows(
     *,
     candidate_times=None,
     production_clock=False,
+    trace_structure=False,
 ):
     if not 0 < coverage <= 1 or end > OOS:
         raise ValueError("Invalid coverage or final OOS access")
@@ -360,4 +362,14 @@ def feature_rows(
                         "exclusion": " / ".join(direction.warnings),
                     }
                 else:
+                    if trace_structure:
+                        common["_structure_trace"] = describe_structure(
+                            direction,
+                            snapshot,
+                            settings.symbols[production_symbol],
+                            atr,
+                            point_sets["M5"],
+                            active_zones,
+                            rules,
+                        )
                     yield {**common, **score_fields(direction, rules, atr, spread)}
