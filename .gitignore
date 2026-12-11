@@ -8,3 +8,6 @@ dist/
 runtime/
 local.toml
 *.sqlite*
+/research/data/raw/
+/research/data/processed/
+/research/results/

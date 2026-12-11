@@ -11,6 +11,7 @@ dependencies = ["Pillow>=11,<13", "tzdata; platform_system == 'Windows'"]
 [project.optional-dependencies]
 mt5 = ["MetaTrader5; platform_system == 'Windows'"]
 dev = ["pytest", "ruff"]
+research = ["numpy>=2,<3", "pyarrow>=20,<25"]
 
 [project.scripts]
 entry-diagnostics = "entry_diagnostics_tool.gui:main"
