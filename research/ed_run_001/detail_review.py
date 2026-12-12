@@ -3,6 +3,7 @@
 import argparse
 import math
 import time
+import tomllib
 from collections import Counter, defaultdict
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
@@ -319,7 +320,7 @@ def observed_report(out):
     return sect
 
 
-def package(out, root, rebuild_structure):
+def package(out, root, rebuild_structure, *, config_path=CONFIG):
     measured = out / "review_performance.json"
     mark = out / "structure_candidate_conditioned.csv"
     if rebuild_structure or not (mark.exists() and measured.exists()):
@@ -403,7 +404,7 @@ def package(out, root, rebuild_structure):
                 and p.suffix in (".csv", ".md", ".json", ".txt")
                 and p.name not in ("review_manifest.json", "zip_verification.json")
             ),
-            CONFIG,
+            config_path,
             SPEC,
             Path("docs/research/ed-run-001-detail-usage.md"),
             Path("research/tests/test_detail.py"),
@@ -471,9 +472,12 @@ def main():
         "--results", type=Path, default=Path("research/results/ed-run-001-b")
     )
     parser.add_argument("--structure-only", action="store_true")
+    parser.add_argument("--config", type=Path, default=CONFIG)
     args = parser.parse_args()
     out = args.results.resolve()
-    root = Path("research/results/ed-run-001-full-run-v2").resolve()
+    root = Path(
+        tomllib.loads(args.config.read_text(encoding="utf-8"))["input"]
+    ).resolve()
     if out.parent != root.parent or not out.name.startswith("ed-run-001-b"):
         raise ValueError("Expected separate B output")
     if not (out / "run_manifest.json").is_file():
@@ -488,7 +492,7 @@ def main():
             },
         )
     else:
-        package(out, root, False)
+        package(out, root, False, config_path=args.config)
 
 
 if __name__ == "__main__":

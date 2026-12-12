@@ -199,3 +199,47 @@ def test_selective_recovers_genuinely_positive_subtick_without_float_geometry():
     assert counts["d2_gained"] == counts["d3_gained"] == 4
     assert set(history["correction_reason"].to_pylist()) == {"old_invalid_new_valid"}
     assert min(history["new_initial_risk"].to_pylist()) > 0
+
+
+def test_vectorized_a_score_matches_reference_cell():
+    from research.ed_run_001.correct import accumulate_cell
+    from research.ed_run_001.full import ScoreCell
+
+    at = np.array([TIME, TIME + 300, TIME + 7 * 86400])
+    values = np.array([0.4, -0.7, np.nan])
+    d3 = np.array([True, True, False])
+    d2 = np.array([True, False, False])
+    rows = {
+        "at": at,
+        "score": np.array([53.0, 57.0, np.nan]),
+        "realized_r": values[:, None],
+        "d3_valid": d3[:, None],
+        "d2_valid": d2[:, None],
+        "valid_sl_tp": np.array([True, True, False])[:, None],
+        "outcome_unknown": np.array([False, False, False])[:, None],
+        "post_exit_missing": np.array([False, True, False])[:, None],
+    }
+    p_s = np.array([True, False, False])[:, None]
+    result = ScoreCell()
+    visible = np.array([True, True, False])
+    accumulate_cell(result, np.ones(3, bool), visible, visible, rows, p_s, 0)
+    expected = ScoreCell()
+    for i in range(3):
+        expected.add(
+            {"exclusion": None if i < 2 else "insufficient_bars"},
+            {
+                "sl": 99 if i < 2 else None,
+                "tp": 101 if i < 2 else None,
+                "d3_reason": None,
+                "d2_valid": bool(d2[i]),
+                "d3_valid": bool(d3[i]),
+                "outcome_unknown": False,
+                "post_exit_missing": i == 1,
+                "realized_r": float(values[i]) if i < 2 else None,
+                "decision_time": int(at[i]),
+            },
+            {"d3_valid": bool(p_s[i, 0])},
+            "validation" if i < 2 else "purged",
+        )
+    config = {"bootstrap_draws": 2000, "minimum_blocks": 20, "seed": 104729}
+    assert result.export(config) == expected.export(config)
