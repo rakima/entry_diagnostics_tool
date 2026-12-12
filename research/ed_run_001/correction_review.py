@@ -12,7 +12,7 @@ from .correct import BASE, copy_verified, peak_working_set
 from .correct import OUT as A
 from .data import OOS, sha256
 from .detail_analysis import read_csv
-from .detail_review import package
+from .detail_review import evidence_index, package
 from .detail_stats import IDX
 from .full import LABEL_V2, dual_labels, price_path
 
@@ -146,6 +146,7 @@ def diff_a_score():
 
 def compare():
     diff_a_score()
+    evidence_index(NEW_B)
     unaffected = (
         "m0_score_summary.csv",
         "score_component_summary.csv",
