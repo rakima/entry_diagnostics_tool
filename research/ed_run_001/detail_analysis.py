@@ -619,6 +619,9 @@ def unit(src, quantiles, ctx, side, fold, config):
     points = src["points"][ix]
     maxima = src["maxima"][ix]
     forward = src["forward"][ix]
+    for index, h in enumerate((5, 15, 30, 60, 120)):
+        # Common-cohort auxiliary data must still respect the outcome's own maturity.
+        forward[times + h * 60 > fold.end, index, 0] = np.nan
     trade = src["trade"][selector][ix]
     p = Population(times, trade[:, 0, :])
     val = (times >= fold.split) & (times + 3600 <= fold.end)

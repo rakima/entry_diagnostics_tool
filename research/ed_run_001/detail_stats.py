@@ -85,7 +85,9 @@ class Population:
                 sample = forward[mask, index, :]
                 group = sample[sample[:, 0] == 1]
                 result[f"forward_{h}_n"] = len(group)
-                result[f"forward_{h}_valid_rate"] = divide(len(group), n)
+                eligible = np.count_nonzero(np.isfinite(sample[:, 0]))
+                result[f"forward_{h}_candidates"] = int(eligible)
+                result[f"forward_{h}_valid_rate"] = divide(len(group), eligible)
                 for col, name in enumerate(
                     ("bid_return", "directional_return", "mfe", "mae"), 1
                 ):

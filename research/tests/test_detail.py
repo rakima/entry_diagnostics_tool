@@ -78,10 +78,12 @@ def test_observed_unknown_and_forward_denominators():
     forward = np.zeros((4, 5, 5))
     forward[0, :, 0] = 1
     forward[0, :, 2] = 1.25
+    forward[-1, -1, 0] = np.nan  # 120-minute outcome crosses the fold boundary
     m = Population(times, trade).summary(np.ones(4, bool), forward=forward)
     assert (m["candidates"], m["observed"], m["unknown"]) == (4, 2, 1)
     assert (m["mean_r"], m["pf"], m["win_rate"], m["timeout_rate"]) == (0.5, 2, 0.5, 0)
     assert (m["forward_60_n"], m["directional_return_60"]) == (1, 1.25)
+    assert (m["forward_120_candidates"], m["forward_120_valid_rate"]) == (3, 1 / 3)
     d2 = Population(times, trade, "d2_valid").summary(np.ones(4, bool))
     assert (d2["observed"], d2["unknown"], d2["mean_r"]) == (1, 2, 2)
 
