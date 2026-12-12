@@ -2,8 +2,10 @@ import joblib
 import numpy as np
 import pytest
 
+from research.ed_run_001.__main__ import mark, reusable
 from research.ed_run_001.analysis import year_start
 from research.ed_run_001.data import OOS
+from research.ed_run_001.detail_stats import IDX, Population
 from research.ed_run_004.evaluate import paired_errors, week_sum
 from research.ed_run_004.models import (
     Transform,
@@ -62,6 +64,34 @@ def test_ridge_scaling_ties_and_unknown_is_not_zero():
     w = paired_errors(np.arange(3), np.array([1, np.nan, 3]), np.arange(3), np.zeros(3))
     assert w.sum(axis=0).tolist() == [2, 2, 10]
     assert week_sum(np.array([], dtype=int), np.array([])).shape == (0, 1)
+
+
+def test_resume_rejects_corrupt_predictions(tmp_path):
+    output = tmp_path / "predictions.parquet"
+    marker = tmp_path / "complete.json"
+    output.write_bytes(b"verified prediction")
+    key = {"code": "v1", "fold": 1}
+    mark(marker, key, (output,))
+    assert reusable(marker, key, (output,))
+    assert not reusable(marker, {**key, "fold": 2}, (output,))
+    output.write_bytes(b"partial")
+    assert not reusable(marker, key, (output,))
+
+
+def test_selection_is_fixed_across_costs_and_counts_unknown():
+    pred = np.array([0.05, 0.21, 0.38, -0.5])
+    keep = top(pred, 0.15)
+    trade = np.zeros((4, len(IDX)))
+    trade[1, IDX["d3_valid"]] = 1
+    trade[1, IDX["realized_r"]] = 2
+    trade[1, IDX["exit_reason"]] = 1
+    trade[2, IDX["outcome_unknown"]] = 1
+    base = Population(np.arange(4), trade).summary(keep)
+    trade[1, IDX["realized_r"]] = -1
+    other = Population(np.arange(4), trade).summary(keep)
+    assert base["candidates"] == other["candidates"] == 2
+    assert base["observed_rate"] == other["observed_rate"] == 0.5
+    assert base["mean_r"] == 2 and other["mean_r"] == -1
 
 
 def test_m3_falls_back_for_inadequate_strategy():
