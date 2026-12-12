@@ -1,0 +1,6 @@
+input = "research/results/ed-run-001-full-run-v2"
+review_sha256 = "42680d67c383872fb0544b24e28e0044a5375405c3ac392e06e8d270cec6e365"
+draws = 2000
+minimum_weeks = 20
+seed = 104729
+nonoverlap_offsets = [0, 3, 6]
