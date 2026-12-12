@@ -93,7 +93,59 @@ def run_b():
     )
 
 
+def diff_a_score():
+    dimensions = (
+        "symbol",
+        "side",
+        "scenario",
+        "fold",
+        "role",
+        "mode",
+        "horizon",
+        "score_band",
+    )
+    metrics = (
+        "d2",
+        "d3",
+        "outcome_unknown",
+        "extra_post_exit",
+        "mean_r_observed",
+        "mean_r_d2_d3_common",
+        "mean_r_p_s_common",
+        "mean_r_ci_low",
+        "mean_r_ci_high",
+    )
+
+    def rows(directory):
+        return {
+            tuple(r[k] for k in dimensions): r
+            for r in read_csv(directory / "score_observation.csv")
+            if r["method"] == "structure"
+        }
+
+    before, after = rows(BASE), rows(A)
+    if before.keys() != after.keys():
+        raise ValueError("Structural aggregate dimensions changed")
+    material = []
+    for key, old in before.items():
+        new = after[key]
+        if not any(old[m] != new[m] for m in metrics):
+            continue
+        material.append(
+            {
+                **dict(zip(dimensions, key, strict=True)),
+                **{
+                    f"{phase}_{m}": row[m]
+                    for phase, row in (("old", old), ("corrected", new))
+                    for m in metrics
+                },
+            }
+        )
+    write_csv(NEW_B / "a_structural_score_differences.csv", material)
+
+
 def compare():
+    diff_a_score()
     unaffected = (
         "m0_score_summary.csv",
         "score_component_summary.csv",
