@@ -1,0 +1,11 @@
+source_a = "research/results/ed-run-001-a-corrected"
+source_b = "research/results/ed-run-001-b-corrected"
+direct = "research/data/processed/ed-run-001-full-direct"
+output = "research/results/ed-run-002"
+a_zip_sha256 = "cfdeed0b2f3811693adf1bf8bdba55ac48ec06445711f3962b58870ed69ebe32"
+b_zip_sha256 = "a9964feb86c5aa9edcde5878682fc9f6555a62fc25b35288b2b74df5f4feb375"
+
+[bootstrap]
+draws = 2000
+minimum_weeks = 20
+seed = 104729

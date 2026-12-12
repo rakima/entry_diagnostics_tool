@@ -4,8 +4,10 @@ from dataclasses import asdict
 import numpy as np
 import pytest
 
+from research.ed_run_001.analysis import FOLDS
 from research.ed_run_001.data import OOS
 from research.ed_run_001.detail_stats import Bootstrap, Population, nonoverlap
+from research.ed_run_002.__main__ import learn
 from research.ed_run_002.inputs import FEATURES
 from research.ed_run_002.strategy import FAIL, PARENTS, PASS, UNKNOWN, stages
 from research.ed_run_002.timeline import Episodes, Swing, age_band, waves
@@ -37,6 +39,18 @@ def test_stages_missing_ranges_and_inclusion():
     assert stages(f, 0)["B4"][0] == FAIL
     f["F08"][0] = 1
     assert stages(f, 0)["B4"][0] == FAIL
+
+
+def test_buy_synthetic_ask_on_target_does_not_pass():
+    f = feature_fixture()
+    f["tp"][:] = 100.3
+    f["spread"][:] = 0.3
+    assert stages(f, 0)["B4"][0] == FAIL
+    f["spread"][:] = 0.2999
+    assert stages(f, 0)["B4"][0] == PASS
+    f["tp"][:] = 100.301
+    with pytest.raises(ValueError, match="tick grid"):
+        stages(f, 0)
 
 
 def test_direction_normalized_conditions():
@@ -120,6 +134,23 @@ def test_swings_visible_only_at_confirmation():
         "13+",
         "unknown",
     ]
+
+
+def test_train_quantiles_input_rejects_purge_and_validation(tmp_path):
+    fold = FOLDS[0]
+    path = tmp_path / "small.npz"
+    values = {name: np.array([1.0, 100.0, 999.0, 9999.0]) for name in FEATURES}
+    np.savez(
+        path,
+        **values,
+        side=np.zeros(4),
+        cost=np.full(4, 2),
+        pop=np.zeros(4),
+        at=np.array(
+            [fold.split - 3600, fold.split - 300, fold.split, fold.split + 300]
+        ),
+    )
+    assert learn(path, 0, fold)["F02"].tolist() == [1.0]
 
 
 def test_outcome_independent_schedule_and_low_week_review():

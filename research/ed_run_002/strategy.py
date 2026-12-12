@@ -44,7 +44,7 @@ def stages(features, side):
         condition("F12", lambda v: v > 0),
         condition("F17", lambda v: v <= 0.25),
     )
-    available = np.isfinite(features["atr"])
+    available = np.isfinite(features.get("score", features["atr"]))
     has_levels = np.isfinite(stop) & np.isfinite(target)
     feasible = np.where(available & ~has_levels, FAIL, levels)
     return {
