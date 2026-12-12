@@ -40,6 +40,7 @@ def report(output):
     delay = read_csv(output / "entry_delay.csv")
     b0 = read_csv(output / "b0_reconciliation.csv")
     feasibility = read_csv(output / "trade_feasibility.csv")
+    delay_pairs = read_csv(output / "delay_paired.csv")
     if len(b0) != 12 or any(r["status"] != "matched_corrected_B" for r in b0):
         raise ValueError("Expected 12 corrected-B reconciliations")
     lines = [
@@ -123,6 +124,7 @@ def report(output):
         "経過別成績は entry_delay.csv、同一区間で両結果が観測された比較は delay_paired.csv。",
         "後続候補はその時点まで状態が継続した区間に偏る。初回群は将来の継続を条件にしていない。",
         "開始不明は別区分。B3が連続成立した候補と、一度不成立を挟んだ再成立を区別した。",
+        "初回B3との区間内対応差を比較し、成立タイミングの追加検証候補を評価した。",
         "B4は診断時点の取引成立性。固定方式と構造方式の差は決済方式全体の差。",
         "次のM1始値による構造不成立を、診断時の構造未成立から分離した。",
         "",
@@ -153,6 +155,30 @@ def report(output):
                 f"{sum(int(r['diagnosis_structure']) for r in fills)}|"
                 f"{sum(int(r['invalid_at_open']) for r in fills)}|"
             )
+    lines += [
+        "",
+        "|後続イベント|比較単位|95%区間が全て負|95%区間がゼロを含む|",
+        "|---|---:|---:|---:|",
+    ]
+    for event in ("continuation", "reestablished"):
+        rows = [r for r in delay_pairs if r["later_event"] == event]
+        lower = sum(
+            bool(r["mean_r_diff_high"]) and float(r["mean_r_diff_high"]) < 0
+            for r in rows
+        )
+        includes_zero = sum(
+            bool(r["mean_r_diff_low"])
+            and float(r["mean_r_diff_low"]) <= 0 <= float(r["mean_r_diff_high"])
+            for r in rows
+        )
+        lines.append(f"|{event}|{len(rows)}|{lower}|{includes_zero}|")
+    lines += [
+        "",
+        (
+            "再成立の対応差は、後続候補まで状態が続き、かつ両結果が観測された区間に限定する。"
+            "初回と後続の60分窓は重なる場合がある。経過時間の閾値の決定には使わない。"
+        ),
+    ]
     lines += [
         "",
         "## 解釈と後続研究",
