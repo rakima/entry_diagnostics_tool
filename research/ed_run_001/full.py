@@ -316,9 +316,16 @@ def features_for(
         yield {**s, "population": "S", "unknown_long_gap": flag}
 
 
-def dual_labels(row, minutes, end, closures):
+def dual_labels(row, minutes, end, closures, *, tick_size=None):
     for label in label_rows(
-        row, minutes, 0, 0, end, until_exit=True, blocked_gaps=closures
+        row,
+        minutes,
+        0,
+        0,
+        end,
+        until_exit=True,
+        blocked_gaps=closures,
+        tick_size=tick_size,
     ):
         trade = label["method"] != "forward"
         blocked = trade and any(
@@ -453,7 +460,13 @@ def run_partition(
                         )
                         if not share or signature != previous:
                             previous_labels = list(
-                                dual_labels(feature, minutes, label_end, closures)
+                                dual_labels(
+                                    feature,
+                                    minutes,
+                                    label_end,
+                                    closures,
+                                    tick_size=tick,
+                                )
                             )
                             previous = signature
                         for row in previous_labels:

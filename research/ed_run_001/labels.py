@@ -1,4 +1,6 @@
 from dataclasses import asdict, dataclass
+from decimal import Decimal
+from math import isfinite
 
 import pyarrow as pa
 
@@ -124,10 +126,47 @@ def forward_stats(rows, sign, atr, spread):
     }
 
 
-def trade_stats(rows, side, entry, spread, stop, target, commission, slippage):
+def tick_coordinate(price, tick_size):
+    """Accept the raw tick value and the engine's binary integer-times-tick value."""
+    if not isfinite(price) or not isfinite(tick_size) or tick_size <= 0:
+        raise ValueError("Invalid structural price/tick size")
+    quotient = round(price / tick_size)
+    if price not in (
+        quotient * tick_size,
+        float(Decimal(quotient) * Decimal(str(tick_size))),
+    ):
+        raise ValueError(
+            f"Structural price off verified grid: {price} tick={tick_size}"
+        )
+    return quotient
+
+
+def structure_geometry(side, entry_bid, spread, stop, target, tick_size):
+    """Return signed risk and reward on the verified quote/level price basis."""
+    if not isfinite(spread) or spread < 0:
+        raise ValueError("Invalid synthetic spread")
+    tick = Decimal(str(tick_size))
+    bid = tick_coordinate(entry_bid, tick_size)
+    sl = tick_coordinate(stop, tick_size)
+    tp = tick_coordinate(target, tick_size)
     sign = 1 if side == "BUY" else -1
-    price_risk = sign * (entry - stop)
-    if price_risk <= 0 or sign * (target - entry) <= 0:
+    ask_shift = Decimal(str(spread)) if sign == 1 else Decimal(0)
+    return float(sign * ((bid - sl) * tick + ask_shift)), float(
+        sign * ((tp - bid) * tick - ask_shift)
+    )
+
+
+def trade_stats(
+    rows, side, entry, spread, stop, target, commission, slippage, *, tick_size=None
+):
+    sign = 1 if side == "BUY" else -1
+    if tick_size is None:
+        price_risk, reward = sign * (entry - stop), sign * (target - entry)
+    else:
+        price_risk, reward = structure_geometry(
+            side, rows[0].open, spread, stop, target, tick_size
+        )
+    if price_risk <= 0 or reward <= 0:
         return {"label_valid": False, "invalid_reason": "structure_invalid_at_open"}
     costs = commission + 2 * slippage
     initial_risk = price_risk + costs
@@ -154,7 +193,15 @@ def trade_stats(rows, side, entry, spread, stop, target, commission, slippage):
 
 
 def label_rows(
-    feature, minutes, commission, slippage, end, *, until_exit=False, blocked_gaps=()
+    feature,
+    minutes,
+    commission,
+    slippage,
+    end,
+    *,
+    until_exit=False,
+    blocked_gaps=(),
+    tick_size=None,
 ):
     if end > OOS:
         raise ValueError("Final OOS access is forbidden")
@@ -257,6 +304,7 @@ def label_rows(
                 target,
                 commission,
                 slippage,
+                tick_size=tick_size if method == "structure" else None,
             )
             if prefix_only:
                 if not outcome.get("label_valid"):
