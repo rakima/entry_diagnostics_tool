@@ -1,0 +1,3 @@
+base_config = "research/config/ed-run-002.toml"
+output = "research/results/ed-run-003"
+ed002_zip_sha256 = "5911d2e189728b62ecaf5d7f9969aaeb7ebb2c62cc8d5be59335dd720fc4ffa4"
