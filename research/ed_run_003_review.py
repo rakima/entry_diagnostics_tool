@@ -89,6 +89,7 @@ def report(out):
     rows = csv_rows(out, "stages")
     contrasts = csv_rows(out, "ablations")
     horizons = csv_rows(out, "forward")
+    pairs = csv_rows(out, "episode_pairs")
     strat = (
         "K0",
         "K1",
@@ -262,6 +263,31 @@ def report(out):
             "後続比較ではSELLのR2、ゲートなしの突破とM5トレンド状態を検証候補に残す。"
             "成立条件を採用または最適化する判断は行っていない。"
         ),
+    ]
+    lines += [
+        "",
+        "## 区間内の対応比較",
+        "",
+        "|戦略|対応区間数|共通観測ありの比較|95%区間が正|95%区間が負|",
+        "|---|---:|---:|---:|---:|",
+    ]
+    for strategy in ("k", "r"):
+        groups = [r for r in pairs if r["strategy"] == strategy]
+        positive = sum(
+            bool(r["mean_r_diff_low"]) and float(r["mean_r_diff_low"]) > 0
+            for r in groups
+        )
+        negative = sum(
+            bool(r["mean_r_diff_high"]) and float(r["mean_r_diff_high"]) < 0
+            for r in groups
+        )
+        lines.append(
+            f"|{strategy}|{sum(int(r['pairs']) for r in groups)}|"
+            f"{sum(int(r['left_observed']) > 0 for r in groups)}|{positive}|{negative}|"
+        )
+    lines += [
+        "",
+        "差は後続候補から初回を引いた値。同じ区間が後続イベントまで続いたことと両結果の観測が比較に必要で、初回全件の母集団差とは区別する。",
     ]
     write_csv(out / "follow_up_candidates.csv", follow)
     (out / "research_report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
