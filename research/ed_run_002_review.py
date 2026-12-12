@@ -299,7 +299,7 @@ def bundle(output):
         SPEC,
         CONFIG,
         TEST,
-        Path(__file__),
+        Path(__file__).resolve().relative_to(Path.cwd().resolve()),
         *sorted(SOURCE.glob("*.py")),
         *sorted(output.glob("*.csv")),
         output / "research_report.md",
