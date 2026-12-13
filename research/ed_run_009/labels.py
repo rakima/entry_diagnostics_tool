@@ -18,23 +18,31 @@ class Paths:
         self.t, self.bid, self.ask = t, bid, ask
         self.gaps = np.diff(t)
 
-    def window(self, decision, end_bound):
+    def window(self, decision, end_bound, *, include_expiry=True, entry_index=None):
         at = decision * 1000
         end = at + HORIZON_MS
         if end > OOS_MS:
             raise ValueError("2026 final OOS is sealed")
         if end > end_bound:
             return None
-        i, j = np.searchsorted(self.t, [at, end], side="left")
-        j = np.searchsorted(self.t, end, side="right")
+        i = np.searchsorted(self.t, at, side="left")
+        j = np.searchsorted(self.t, end, side="right" if include_expiry else "left")
+        if entry_index is not None:
+            if i >= j or not i <= entry_index < j or self.t[entry_index] != self.t[i]:
+                raise ValueError("Alternative entry must share the first millisecond")
+            i = entry_index
         if i == j or self.t[i] >= at + 60000:
             return None
         head, tail = int(self.t[i] - at), int(end - self.t[j - 1])
         internal = int(self.gaps[i : j - 1].max(initial=0))
         return i, j, head, tail, max(head, tail, internal)
 
-    def labels(self, decision, atr, sell, end_bound):
-        win = self.window(decision, end_bound)
+    def labels(
+        self, decision, atr, sell, end_bound, *, include_expiry=True, entry_index=None
+    ):
+        win = self.window(
+            decision, end_bound, include_expiry=include_expiry, entry_index=entry_index
+        )
         if win is None:
             return {}, {}, {}
         i, j, head, tail, gap = win
