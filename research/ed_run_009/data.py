@@ -106,12 +106,12 @@ def archive_rows(z, member, clock, bounds):
             yield at, bid, ask
 
 
-def normalize_month(month, record, clock, directory):
+def normalize_month(month, record, clock, directory, *, bounds=None):
     started = time.perf_counter()
     path = RAW / record["file"]
     if sha256(path) != record["sha256"] or path.stat().st_size != record["bytes"]:
         raise ValueError("Official ZIP hash or size mismatch")
-    bounds = month_bounds(month)
+    bounds = month_bounds(month) if bounds is None else bounds
     total = 0
     n = record["counts"]["rows"]
     arr = np.empty((n, 3), dtype=np.int64)
