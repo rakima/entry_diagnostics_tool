@@ -17,7 +17,7 @@ class Display:
 
 
 class MarketDisplay:
-    def show(self, result):
+    def show(self, result, **_options):
         self.result = result
 
     def mark_previous(self):

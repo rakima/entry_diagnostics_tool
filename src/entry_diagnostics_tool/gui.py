@@ -378,7 +378,8 @@ class Dashboard:
             f"{result.broker_symbol}  {source}  {connection}  {STATE[result.availability.state]}  ／  {basis}\n"
             f"最新更新 {updated}  ／  気配 {local_time(result.quote.time)}  経過 {age.total_seconds():+.1f}秒  ／  {history}"
         )
-        self.realtime.show(result)
+        m5 = update.charts.get("M5")
+        self.realtime.show(result, bars=m5.bars if m5 else ())
         self.chart.show(result, update.charts)
         self.simulator.set_market(self.input_scope(), result)
         self.comparison.show(self.input_scope(), result)

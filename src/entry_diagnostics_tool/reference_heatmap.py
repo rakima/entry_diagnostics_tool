@@ -3,6 +3,7 @@ from tkinter import font, ttk
 
 from .display_numbers import price_label
 from .display_widgets import MetricRow, WidthComparison
+from .reference_display import level_origin
 
 LIGHT = (235, 244, 253)
 DARK = (36, 81, 141)
@@ -46,14 +47,18 @@ class ReferenceHeatmap(ttk.Frame):
         self.paint_key = None
         self.paint_count = 0
         self.metric = tk.StringVar(master=self, value="RR")
-        self.values = tk.StringVar(master=self, value="色のみ")
+        self.values = tk.StringVar(master=self, value="色＋数値")
+        self.preview = tk.StringVar(master=self)
+        self.hover_cell = None
+        self.direction = None
+        self.bands = ()
         self.legend = tk.StringVar(master=self)
         self.details = tk.StringVar(master=self)
         controls = ttk.Frame(self)
         controls.pack(fill="x")
         for var, values, width in (
             (self.metric, ("RR", "理論損益分岐勝率"), 19),
-            (self.values, ("色のみ", "色＋数値"), 12),
+            (self.values, ("色のみ", "色＋数値", "詳細数値"), 12),
         ):
             box = ttk.Combobox(
                 controls, textvariable=var, values=values, width=width, state="readonly"
@@ -66,6 +71,7 @@ class ReferenceHeatmap(ttk.Frame):
             "<Configure>",
             lambda event: legend.configure(wraplength=max(1, event.width - 5)),
         )
+        ttk.Label(self, textvariable=self.preview).pack(fill="x")
         grid = ttk.Frame(self)
         grid.rowconfigure(0, weight=1)
         grid.columnconfigure(0, weight=1)
@@ -84,6 +90,8 @@ class ReferenceHeatmap(ttk.Frame):
         self.canvas.bind("<Configure>", lambda _: self.draw())
         self.scaling = 1
         self.canvas.bind("<Button-1>", self.click)
+        self.canvas.bind("<Motion>", self.hover)
+        self.canvas.bind("<Leave>", lambda _: self.set_preview(None))
         self.canvas.bind("<MouseWheel>", lambda event: self.wheel(event, False))
         self.canvas.bind("<Shift-MouseWheel>", lambda event: self.wheel(event, True))
         self.bar = WidthComparison(self)
@@ -121,18 +129,36 @@ class ReferenceHeatmap(ttk.Frame):
         return "break"
 
     def scroll(self, horizontal, command):
+        self.set_preview(None)
         if horizontal:
             self.x = page_offset(self.x, self.viewport[0], len(self.targets), command)
         else:
             self.y = page_offset(self.y, self.viewport[1], len(self.stops), command)
         self.draw()
 
-    def set_data(self, stops, targets, rows, matches, winners, selected, tick):
+    def set_data(
+        self,
+        stops,
+        targets,
+        rows,
+        matches,
+        winners,
+        selected,
+        tick,
+        *,
+        direction=None,
+        bands=(),
+    ):
         self.stops, self.targets = stops, targets
         self.rows = matrix_rows(rows)
         self.matches = frozenset(row.identity for row in matches)
         self.winners = frozenset(row.identity for row in winners)
         self.selected, self.tick = selected, tick
+        self.direction, self.bands = direction, bands
+        cell = self.hover_cell
+        if cell is not None and (cell[0] not in stops or cell[1] not in targets):
+            cell = None
+        self.set_preview(cell)
         self.draw()
         self.show_details()
 
@@ -141,8 +167,11 @@ class ReferenceHeatmap(ttk.Frame):
         if row is not None and row.identity in self.matches:
             self.on_select(row)
 
-    def click(self, event):
-        w, h = 69 * self.scaling, 30 * self.scaling
+    def cell_size(self):
+        return (100, 43) if self.values.get() == "詳細数値" else (69, 30)
+
+    def cell_at(self, event):
+        w, h = (value * self.scaling for value in self.cell_size())
         left, top = 49 * self.scaling, 27 * self.scaling
         col, row = int((event.x - left) // w), int((event.y - top) // h)
         if (
@@ -151,14 +180,44 @@ class ReferenceHeatmap(ttk.Frame):
             and self.x + col < len(self.targets)
             and self.y + row < len(self.stops)
         ):
-            self.choose(self.stops[self.y + row], self.targets[self.x + col])
+            return self.stops[self.y + row], self.targets[self.x + col]
+        return None
+
+    def click(self, event):
+        cell = self.cell_at(event)
+        if cell:
+            self.choose(*cell)
+
+    def hover(self, event):
+        cell = self.cell_at(event)
+        if cell != self.hover_cell:
+            self.set_preview(cell)
+
+    def set_preview(self, cell):
+        from .market_view import number
+
+        self.hover_cell = cell
+        if cell is None:
+            self.preview.set("")
+            return
+        row = self.rows.get(cell)
+        title = "/".join(cell)
+        if row is None:
+            self.preview.set(f"{title}  不成立・取り込み不可")
+            return
+        valid = row.identity in self.matches
+        p = row.pair.payoff
+        self.preview.set(
+            f"{title}  RR {number(p.rr)}  ／  損失 {number(p.loss)}・利益 {number(p.reward)}  ／  "
+            + ("有効・クリックで選択" if valid else "条件外・取り込み不可")
+        )
 
     def draw(self):
         c = self.canvas
         self.scaling = scale = max(
             1.0, font.nametofont("TkDefaultFont", root=self).metrics("linespace") / 15
         )
-        w, h = 69 * scale, 30 * scale
+        w, h = (value * scale for value in self.cell_size())
         left, top = 49 * scale, 27 * scale
         columns = max(1, int((c.winfo_width() - left) // w))
         lines = max(1, int((c.winfo_height() - top) // h))
@@ -168,7 +227,8 @@ class ReferenceHeatmap(ttk.Frame):
         stops = self.stops[self.y : self.y + lines]
         targets = self.targets[self.x : self.x + columns]
         metric = "rr" if self.metric.get() == "RR" else "break_even"
-        numbers = self.values.get() == "色＋数値"
+        numbers = self.values.get() != "色のみ"
+        detailed = self.values.get() == "詳細数値"
         cells = []
         for sl in stops:
             for tp in targets:
@@ -191,6 +251,10 @@ class ReferenceHeatmap(ttk.Frame):
                     if capped
                     else ""
                 )
+                if detailed:
+                    text += (
+                        f"\n−{row.pair.payoff.loss:.3g} / +{row.pair.payoff.reward:.3g}"
+                    )
                 cells.append((color, ink, text, active, winner))
         key = scale, stops, targets, cells, metric, self.x, self.y
         self.legend.set(
@@ -258,9 +322,20 @@ class ReferenceHeatmap(ttk.Frame):
             self.bar.show(None, None)
             return
         p = row.pair.payoff
+        direction = self.direction
+        basis = (
+            f"{direction.side} 入口 {direction.entry_side} {price_label(direction.entry, self.tick)}"
+            if direction
+            else ""
+        )
         self.details.set(
-            f"{row.stop_name} {price_label(row.stop.exit_price, self.tick)}  ／  {row.target_name} {price_label(row.target.exit_price, self.tick)}"
-            f"  ／  距離 SL {number(row.stop_atr)} ATR・TP {number(row.target_atr)} ATR"
+            f"{basis}  ／  {row.stop_name} {price_label(row.stop.exit_price, self.tick)}  ／  {row.target_name} {price_label(row.target.exit_price, self.tick)}"
+            f"  ／  距離 SL {number(row.stop_atr)}・TP {number(row.target_atr)} ATR"
+            + (
+                f"\nSL {level_origin(row.stop, self.bands)}  ／  TP {level_origin(row.target, self.bands)}  ／  条件内・取り込み可"
+                if direction
+                else ""
+            )
         )
         self.metrics.show(
             number(p.loss), number(p.reward), number(p.rr), f"{p.break_even:.2%}"
