@@ -67,7 +67,6 @@ class ReferenceHeatmap(ttk.Frame):
             lambda event: legend.configure(wraplength=max(1, event.width - 5)),
         )
         grid = ttk.Frame(self)
-        grid.pack(fill="both", expand=True)
         grid.rowconfigure(0, weight=1)
         grid.columnconfigure(0, weight=1)
         self.canvas = tk.Canvas(
@@ -87,11 +86,26 @@ class ReferenceHeatmap(ttk.Frame):
         self.canvas.bind("<Button-1>", self.click)
         self.canvas.bind("<MouseWheel>", lambda event: self.wheel(event, False))
         self.canvas.bind("<Shift-MouseWheel>", lambda event: self.wheel(event, True))
-        ttk.Label(self, textvariable=self.details).pack(anchor="w", pady=(3, 0))
-        self.metrics = MetricRow(self, ("損失幅", "利益幅", "RR", "理論損益分岐勝率"))
-        self.metrics.pack(fill="x")
         self.bar = WidthComparison(self)
-        self.bar.pack(fill="x")
+        self.bar.pack(side="bottom", fill="x")
+        self.metrics = MetricRow(self, ("損失幅", "利益幅", "RR", "理論損益分岐勝率"))
+        self.metrics.pack(side="bottom", fill="x")
+        detail = ttk.Label(self, textvariable=self.details, justify="left")
+        detail.pack(side="bottom", fill="x", pady=(3, 0))
+        detail.bind(
+            "<Configure>",
+            lambda event: detail.configure(wraplength=max(1, event.width - 4)),
+        )
+        grid.pack(fill="both", expand=True)
+        self.bind("<Configure>", self.arrange_height)
+
+    def arrange_height(self, event):
+        # At minimum height the matrix and selected values take priority.
+        enough = event.height >= 300
+        if enough and not self.bar.winfo_manager():
+            self.bar.pack(side="bottom", fill="x", before=self.metrics)
+        elif not enough and self.bar.winfo_manager():
+            self.bar.pack_forget()
 
     def wheel(self, event, horizontal):
         self.scroll(
