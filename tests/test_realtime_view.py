@@ -1,4 +1,3 @@
-import tkinter as tk
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -78,28 +77,6 @@ def display_sample():
     )
 
 
-@pytest.fixture(scope="module")
-def tk_app():
-    try:
-        root = tk.Tk()
-    except tk.TclError as error:
-        pytest.skip(f"Tkディスプレイを利用できません: {error}")
-    root.withdraw()
-    yield root
-    root.destroy()
-
-
-@pytest.fixture
-def tk_root(tk_app):
-    scale = tk_app.tk.call("tk", "scaling")
-    root = tk.Toplevel(tk_app)
-    yield root
-    for identifier in root.tk.splitlist(root.tk.call("after", "info")):
-        root.after_cancel(identifier)
-    root.destroy()
-    tk_app.tk.call("tk", "scaling", scale)
-
-
 def test_meter_and_radar_normalization(display_sample):
     assert [meter_extent(score) for score in (None, 0, 50, 100)] == [0, 0, -90, -180]
     points = [attainment(component) for component in display_sample.buy.components]
@@ -133,9 +110,10 @@ def test_market_view_and_candidate_correspondence(
     view = Dashboard(tk_root, service)
     monkeypatch.setattr(view, "refresh", lambda _manual: None)
     tk_root.update()
-    assert [view.tabs.tab(index, "text") for index in range(3)] == [
+    assert [view.tabs.tab(index, "text") for index in range(4)] == [
         "市場診断",
         "診断詳細",
+        "シミュレーター",
         "設定",
     ]
     from entry_diagnostics_tool import engine

@@ -21,6 +21,8 @@ from .market_service import MarketService, MarketUpdate
 from .market_view import STATE, MarketView, detail_text, flexible_label, reason_text
 from .mt5_source import ClockPeriod, MT5Source
 from .realtime_view import STATUS, ScrollPane, price, ratio
+from .simulator import InputScope
+from .simulator_view import SimulatorView
 from .storage import History, serialize
 
 JST = ZoneInfo("Asia/Tokyo")
@@ -74,6 +76,7 @@ class Dashboard:
         self.executor = ThreadPoolExecutor(max_workers=1)
         self.pending = None
         self.generation = 0
+        self.connection_generation = int(service is not None)
         self.settings = settings
         self.history = history
         self.displayed = None
@@ -124,6 +127,9 @@ class Dashboard:
         self.tabs.add(self.realtime, text="市場診断")
         details = ttk.Frame(self.tabs)
         self.tabs.add(details, text="診断詳細")
+        self.simulator = SimulatorView(self.tabs, self.selected_reference_levels)
+        self.tabs.add(self.simulator, text="シミュレーター")
+        self.simulator.set_market(self.input_scope(), None)
         self.settings_tab = ScrollPane(self.tabs)
         self.tabs.add(self.settings_tab, text="設定")
         self.connection_form = None
@@ -188,14 +194,13 @@ class Dashboard:
         self.logs.see("end")
 
     def switch(self, _event):
-        if self.service is None:
-            return
         self.generation += 1
         self.clear_diagnosis("銘柄の診断を更新中")
         self.refresh(True)
 
     def clear_diagnosis(self, message):
         self.displayed = None
+        self.simulator.set_market(self.input_scope(), None)
         self.active_warnings.clear()
         self.update_notice.set("")
         self.summary.set(f"データ未取得  {message}")
@@ -226,6 +231,7 @@ class Dashboard:
 
     def activate_connection(self, service):
         self.generation += 1
+        self.connection_generation += 1
         self.service = service
         self.tabs.select(0)
         self.clear_diagnosis("MT5に接続して診断中")
@@ -275,6 +281,14 @@ class Dashboard:
     def selected_symbol(self):
         return "JP225" if self.symbol.get() == "JP225" else "USTEC"
 
+    def input_scope(self):
+        return InputScope(self.selected_symbol(), self.connection_generation)
+
+    def selected_reference_levels(self, side, result):
+        if self.realtime.result is result:
+            return self.realtime.panels[side].selected_levels()
+        return {}
+
     def render_update(self, update):
         result = update.result
         warnings = list(result.availability.reasons if result else ())
@@ -296,6 +310,7 @@ class Dashboard:
         updated = local_time(update.updated_at)
         warnings_text = update.storage_warning or ""
         if failure:
+            self.simulator.set_market(self.input_scope(), None)
             previous = self.displayed
             self.update_notice.set(
                 f"最新の取得・診断失敗  {updated}  {failure}"
@@ -343,6 +358,7 @@ class Dashboard:
             f"最新更新 {updated}  ／  気配 {local_time(result.quote.time)}  経過 {age.total_seconds():+.1f}秒  ／  {history}"
         )
         self.realtime.show(result)
+        self.simulator.set_market(self.input_scope(), result)
         self.set_text(self.detail, detail_text(result))
 
     def close(self):
