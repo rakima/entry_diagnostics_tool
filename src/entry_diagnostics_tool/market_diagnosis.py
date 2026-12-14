@@ -1,7 +1,9 @@
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from functools import lru_cache
 from math import isfinite
 
+from .chart_model import FrameSeries
 from .config import Settings, number
 from .indicators import series, summarize
 from .market_structure import pivots, zone_groups, zones
@@ -206,7 +208,17 @@ def swing_update(swings, high):
     return "higher" if latest > previous else "lower" if latest < previous else "equal"
 
 
-def analyze_frame(frame, data, settings, bid):
+@lru_cache(maxsize=12)
+def frame_indicators(bars, settings):
+    values = series(bars, settings)
+    return (
+        summarize(values, settings),
+        FrameSeries(bars, tuple(tuple(line) for line in values[0])),
+        tuple(values[3]),
+    )
+
+
+def analyze_frame(frame, data, settings, bid, chart_frames):
     if data.reason:
         return FrameAnalysis(
             frame,
@@ -216,9 +228,8 @@ def analyze_frame(frame, data, settings, bid):
             Availability("unavailable", (data.reason,)),
         ), ()
     bars = data.bars
-    values = series(bars, settings)
-    indicators = summarize(values, settings)
-    ema, _, _, atr_history = values
+    indicators, chart, atr_history = frame_indicators(bars, settings)
+    ema = chart.ema
     atr = indicators.atr
     ema_change = tuple(line[-1] - line[-1 - settings.slope_bars] for line in ema)
     last = bars[-1].close
@@ -241,6 +252,8 @@ def analyze_frame(frame, data, settings, bid):
             data.carried,
             Availability("unavailable", ("nonfinite_indicator",)),
         ), ()
+    if chart_frames is not None:
+        chart_frames[frame] = chart
     structure = bars[-settings.structure_bars :]
     raw = pivots(structure, settings.pivot_radius, FRAMES[frame])
     swings = []
@@ -303,7 +316,14 @@ def analyze_frame(frame, data, settings, bid):
     ), tuple(zip(raw, swings))
 
 
-def diagnose_market(snapshot: Snapshot, settings: MarketSettings) -> MarketDiagnosis:
+def diagnose_market(
+    snapshot: Snapshot,
+    settings: MarketSettings,
+    *,
+    chart_frames: dict[str, FrameSeries] | None = None,
+) -> MarketDiagnosis:
+    if chart_frames is not None:
+        chart_frames.clear()
     reason = quote_reason(snapshot, settings.broker_symbol, settings.quote_age_seconds)
     if snapshot.symbol != settings.symbol:
         reason = "symbol_mismatch"
@@ -333,7 +353,7 @@ def diagnose_market(snapshot: Snapshot, settings: MarketSettings) -> MarketDiagn
                 settings.bar_delay_seconds,
                 break_bounds,
             )
-            analysis, links = analyze_frame(frame, data, settings, bid)
+            analysis, links = analyze_frame(frame, data, settings, bid, chart_frames)
         frames.append(analysis)
         for pivot, swing in links:
             tagged.append((frame, pivot))

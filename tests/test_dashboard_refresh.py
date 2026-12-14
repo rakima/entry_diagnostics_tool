@@ -50,6 +50,15 @@ def dashboard():
     view.logs = []
     view.append_log = view.logs.append
     view.realtime = MarketDisplay()
+
+    class Chart:
+        def __init__(self):
+            self.frames = {}
+
+        def show(self, result, frames, *, previous=False):
+            self.result, self.frames, self.previous = result, frames, previous
+
+    view.chart = Chart()
     return view
 
 
