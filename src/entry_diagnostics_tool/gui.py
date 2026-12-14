@@ -16,6 +16,7 @@ from .config import load_settings
 from .connection_dialog import ConnectionForm, saved_connection_service
 from .connection_preferences import preferences_path
 from .csv_source import CSVSource, timestamp
+from .market_chart import MarketChart
 from .market_history import DEFAULT_PATH, MarketHistory
 from .market_service import MarketService, MarketUpdate
 from .market_view import STATE, MarketView, detail_text, flexible_label, reason_text
@@ -125,6 +126,10 @@ class Dashboard:
         self.tabs.pack(fill="both", expand=True, padx=12, pady=(0, 12))
         self.realtime = MarketView(self.tabs)
         self.tabs.add(self.realtime, text="市場診断")
+        self.chart = MarketChart(self.tabs, self.selected_reference_levels)
+        self.tabs.add(self.chart, text="チャート")
+        for panel in self.realtime.panels.values():
+            panel.on_selection = self.chart.render
         details = ttk.Frame(self.tabs)
         self.tabs.add(details, text="診断詳細")
         self.simulator = SimulatorView(self.tabs, self.selected_reference_levels)
@@ -205,6 +210,7 @@ class Dashboard:
         self.update_notice.set("")
         self.summary.set(f"データ未取得  {message}")
         self.realtime.show(None)
+        self.chart.show(None, {})
         self.realtime.canvas.yview_moveto(0)
         self.set_text(self.detail, "")
 
@@ -322,12 +328,14 @@ class Dashboard:
                 and previous.source == update.source
             ):
                 self.realtime.mark_previous()
+                self.chart.show(previous, self.chart.frames, previous=True)
                 self.summary.set(
                     f"{previous.broker_symbol}  {source}  診断不可｜前回結果（現在値ではありません）\n"
                     f"前回診断 {local_time(previous.as_of)}  気配 {local_time(previous.quote.time)}"
                 )
             else:
                 self.realtime.show(None)
+                self.chart.show(None, {})
                 self.set_text(self.detail, "")
                 self.displayed = None
                 self.summary.set(
@@ -358,6 +366,7 @@ class Dashboard:
             f"最新更新 {updated}  ／  気配 {local_time(result.quote.time)}  経過 {age.total_seconds():+.1f}秒  ／  {history}"
         )
         self.realtime.show(result)
+        self.chart.show(result, update.charts)
         self.simulator.set_market(self.input_scope(), result)
         self.set_text(self.detail, detail_text(result))
 

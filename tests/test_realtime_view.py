@@ -110,8 +110,9 @@ def test_market_view_and_candidate_correspondence(
     view = Dashboard(tk_root, service)
     monkeypatch.setattr(view, "refresh", lambda _manual: None)
     tk_root.update()
-    assert [view.tabs.tab(index, "text") for index in range(4)] == [
+    assert [view.tabs.tab(index, "text") for index in range(5)] == [
         "市場診断",
+        "チャート",
         "診断詳細",
         "シミュレーター",
         "設定",
@@ -130,7 +131,7 @@ def test_market_view_and_candidate_correspondence(
     )
     tk_root.update()
     assert "直近保存 #7" in view.summary.get()
-    assert "Bid" in view.realtime.prices.get()
+    assert view.realtime.quote_metrics.metrics["Bid"].get() != "―"
     assert "計算規則 1" in view.detail.get("1.0", "end")
     assert not hasattr(view.realtime, "meters")
     panel = next(
@@ -149,7 +150,7 @@ def test_market_view_and_candidate_correspondence(
         for pair in panel.direction.pairs
         if (pair.stop_id, pair.target_id) == (stop_id, target_id)
     )
-    assert f"RR {number(expected.rr)}" in panel.output.get()
+    assert panel.metrics.metrics["RR"].get() == number(expected.rr)
 
     key = panel.keys["SL"]
     updated = replace(
@@ -168,7 +169,7 @@ def test_market_view_and_candidate_correspondence(
     )
     panel.show(changed, result.bands, result.costs.extra_cost)
     assert stop.get() == "" and "選択し直してください" in panel.notice.get()
-    assert "RR ―" in panel.output.get()
+    assert panel.metrics.metrics["RR"].get() == "―"
     view.executor.shutdown(wait=True)
 
 

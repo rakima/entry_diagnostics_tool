@@ -3,6 +3,8 @@ from dataclasses import asdict
 from tkinter import ttk
 from zoneinfo import ZoneInfo
 
+from .display_numbers import price_label
+from .display_widgets import MetricRow
 from .realtime_view import ScrollPane
 
 JST = ZoneInfo("Asia/Tokyo")
@@ -110,6 +112,7 @@ class DirectionPanel(ttk.LabelFrame):
         self.selectors = {}
         self.options = {}
         self.keys = {}
+        self.on_selection = None
         self.direction = None
         self.bands = ()
         self.cost = None
@@ -126,8 +129,10 @@ class DirectionPanel(ttk.LabelFrame):
         flexible_label(self, textvariable=self.notice, foreground="#8a4412").grid(
             row=3, columnspan=2, sticky="ew"
         )
+        self.metrics = MetricRow(self, ("損失幅", "利益幅", "RR", "理論損益分岐勝率"))
+        self.metrics.grid(row=4, columnspan=2, sticky="ew")
         flexible_label(self, textvariable=self.output).grid(
-            row=4, columnspan=2, sticky="ew", pady=(4, 0)
+            row=5, columnspan=2, sticky="ew", pady=(4, 0)
         )
 
     def choose(self, kind):
@@ -137,6 +142,8 @@ class DirectionPanel(ttk.LabelFrame):
         )
         self.notice.set("")
         self.render_payoff()
+        if self.on_selection:
+            self.on_selection()
 
     def show(self, direction, bands, cost):
         self.direction, self.bands, self.cost = direction, bands, cost
@@ -203,15 +210,14 @@ class DirectionPanel(ttk.LabelFrame):
 
     def render_payoff(self):
         if self.direction is None:
+            self.metrics.show("―", "―", "―", "―")
             self.output.set("")
             return
         selected = self.selected_levels()
-        lines = []
-        for kind, level in selected.items():
-            lines.append(
-                f"{kind} 構造 {number(level.structure_price, exact=True)}  ／  バッファ {number(level.buffer)}  ／  "
-                f"出口換算 {number(level.unrounded_exit, exact=True)} → {number(level.exit_price, exact=True)}"
-            )
+        lines = [
+            f"{kind} {level.id}  構造 {price_label(level.structure_price)} → 出口 {price_label(level.exit_price)}"
+            for kind, level in selected.items()
+        ]
         pair = None
         if len(selected) == 2:
             pair = next(
@@ -229,12 +235,13 @@ class DirectionPanel(ttk.LabelFrame):
             if payoff and payoff.break_even is not None
             else "―"
         )
-        lines.append(
-            f"損失幅 {number(payoff.loss if payoff else None)}  ／  利益幅 {number(payoff.reward if payoff else None)}  ／  追加往復コスト {number(self.cost)}"
+        self.metrics.show(
+            number(payoff.loss if payoff else None),
+            number(payoff.reward if payoff else None),
+            number(payoff.rr if payoff else None),
+            rate,
         )
-        lines.append(
-            f"RR {number(payoff.rr if payoff else None)}  ／  理論損益分岐勝率 {rate}"
-        )
+        lines.append(f"追加往復コスト {number(self.cost)}")
         codes = (
             *self.direction.reasons,
             *((payoff.reason,) if payoff and payoff.reason else ()),
@@ -252,11 +259,20 @@ class MarketView(ScrollPane):
         box = self.content
         self.result = None
         self.price_heading = tk.StringVar(master=self, value="価格・取引コスト")
-        self.prices = self.section(box, self.price_heading)
+        quote_box = ttk.LabelFrame(box, padding=10)
+        quote_box.configure(
+            labelwidget=ttk.Label(quote_box, textvariable=self.price_heading)
+        )
+        quote_box.pack(fill="x", padx=8, pady=4)
+        self.quote_metrics = MetricRow(quote_box, ("Bid", "Ask", "スプレッド"))
+        self.quote_metrics.pack(fill="x")
+        self.prices = tk.StringVar(master=self, value="―")
+        flexible_label(quote_box, textvariable=self.prices).pack(fill="x")
         frame = ttk.LabelFrame(box, text="マルチタイムフレーム", padding=10)
         frame.pack(fill="x", padx=8, pady=4)
         self.columns = []
         self.cells = {}
+        self.array_labels = {}
         for col, title in enumerate(
             ("時間足", "EMA配列", "EMA差", "ATR", "RSI", "確定足 JST", "状態")
         ):
@@ -268,16 +284,24 @@ class MarketView(ScrollPane):
             ttk.Label(frame, text=timeframe).grid(row=row, column=0, sticky="w")
             for col in range(1, 7):
                 var = self.cells[timeframe, col] = tk.StringVar(master=self, value="―")
-                flexible_label(frame, textvariable=var).grid(
-                    row=row, column=col, sticky="ew", padx=3, pady=3
-                )
+                label = flexible_label(frame, textvariable=var)
+                if col == 1:
+                    self.array_labels[timeframe] = label
+                label.grid(row=row, column=col, sticky="ew", padx=3, pady=3)
         levels = ttk.Frame(box)
         levels.pack(fill="x", padx=8, pady=4)
         self.panels = {side: DirectionPanel(levels, side) for side in ("BUY", "SELL")}
         self.stacked = None
         levels.bind("<Configure>", lambda event: self.arrange_panels(event.width))
         self.arrange_panels(0)
-        self.volatility = self.section(box, "ボラティリティ・確定足の終値変化")
+        volatility_box = ttk.LabelFrame(box, text="ボラティリティ", padding=10)
+        volatility_box.pack(fill="x", padx=8, pady=4)
+        self.vol_metrics = MetricRow(
+            volatility_box, ("M5 ATR", "M5 ATR相対水準", "M5 TR/前回ATR")
+        )
+        self.vol_metrics.pack(fill="x")
+        self.volatility = tk.StringVar(master=self, value="―")
+        flexible_label(volatility_box, textvariable=self.volatility).pack(fill="x")
         self.structure = self.section(box, "価格構造・Bidからの距離")
         self.warnings = self.section(box, "データ品質・注意事項")
 
@@ -327,6 +351,8 @@ class MarketView(ScrollPane):
             )
         self.price_heading.set(title)
         if result is None:
+            self.quote_metrics.show("―", "―", "―")
+            self.vol_metrics.show("―", "―", "―")
             for var in (
                 self.prices,
                 self.structure,
@@ -347,14 +373,24 @@ class MarketView(ScrollPane):
         for col, title in zip((2, 3, 4), headers):
             self.columns[col].configure(text=title)
         quote, cost = result.quote, result.costs
+        self.quote_metrics.show(
+            price_label(quote.bid if quote else None, cost.tick_size),
+            price_label(quote.ask if quote else None, cost.tick_size),
+            number(cost.spread),
+        )
+        m5 = result.frames[0]
+        self.vol_metrics.show(number(m5.atr), number(m5.atr_ratio), number(m5.tr_ratio))
         self.prices.set(
-            f"Bid {number(quote.bid if quote else None, exact=True)}    Ask {number(quote.ask if quote else None, exact=True)}"
-            f"    スプレッド {number(cost.spread)}    スプレッド/ATR {number(cost.spread_atr)}"
-            f"    ティック {number(cost.tick_size)}    追加往復コスト {number(cost.extra_cost)}\n"
-            f"{state_text(cost.availability)}"
+            f"スプレッド/ATR {number(cost.spread_atr)}  ／  ティック {number(cost.tick_size)}"
+            f"  ／  追加往復コスト {number(cost.extra_cost)}  ／  {state_text(cost.availability)}"
         )
         structure, volatility, quality = [], [], []
         for frame in result.frames:
+            self.array_labels[frame.frame].configure(
+                foreground={"ascending": "#216f87", "descending": "#945b32"}.get(
+                    frame.arrangement, "#405b72"
+                )
+            )
             values = (
                 ARRAY.get(frame.arrangement, "―"),
                 " / ".join(map(number, frame.ema_change)) or "―",

@@ -1,7 +1,8 @@
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
+from .chart_model import FrameSeries
 from .market_diagnosis import MarketDiagnosis, MarketSettings, diagnose_market
 from .market_history import SnapshotStorageError
 from .model import DataError
@@ -16,6 +17,7 @@ class MarketUpdate:
     error: str | None = None
     history_id: int | None = None
     storage_warning: str | None = None
+    charts: dict[str, FrameSeries] = field(default_factory=dict)
 
 
 class MarketService:
@@ -49,7 +51,8 @@ class MarketService:
             )
 
         at = self.clock()
-        result = diagnose_market(snapshot, config)
+        charts = {}
+        result = diagnose_market(snapshot, config, chart_frames=charts)
         key = (
             tuple(frame.closed_at for frame in result.frames),
             result.availability,
@@ -64,7 +67,13 @@ class MarketService:
             (source, symbol), key, manual, config, at, snapshot=snapshot
         )
         return MarketUpdate(
-            source, symbol, at, result, history_id=record, storage_warning=warning
+            source,
+            symbol,
+            at,
+            result,
+            history_id=record,
+            storage_warning=warning,
+            charts=charts,
         )
 
     def persist(self, scope, key, manual, config, at, *, snapshot=None, failure=None):
