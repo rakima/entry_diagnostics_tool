@@ -130,7 +130,7 @@ class Dashboard:
         self.chart = MarketChart(self.tabs, self.selected_reference_levels)
         self.tabs.add(self.chart, text="チャート")
         for panel in self.realtime.panels.values():
-            panel.on_selection = self.chart.render
+            panel.on_selection = self.refresh_reference_selection
         details = ttk.Frame(self.tabs)
         self.tabs.add(details, text="診断詳細")
         self.simulator = SimulatorView(self.tabs, self.selected_reference_levels)
@@ -297,6 +297,10 @@ class Dashboard:
     def import_comparison(self, result, side, row):
         if self.simulator.import_pair(result, side, row.stop, row.target):
             self.tabs.select(self.simulator)
+
+    def refresh_reference_selection(self):
+        self.realtime.price_map.render()
+        self.chart.render()
 
     def selected_reference_levels(self, side, result):
         if self.realtime.result is result:
