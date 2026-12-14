@@ -343,6 +343,8 @@ class ComparisonView(ttk.Frame):
                 winners,
                 self.selected_row.identity if self.selected_row else None,
                 tick,
+                direction=direction,
+                bands=result.bands,
             )
             return
         for row in shown:

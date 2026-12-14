@@ -370,7 +370,7 @@ class MarketView(ScrollPane):
         self.price_heading.set("前回の価格・取引コスト")
         self.quote_metrics.metrics["データ状態"].set("前回結果")
 
-    def show(self, result):
+    def show(self, result, *, bars=()):
         self.result = result
         title = "価格・取引コスト"
         if result is not None:
@@ -487,7 +487,7 @@ class MarketView(ScrollPane):
                 atr=m5.atr,
                 tick=cost.tick_size,
             )
-        self.price_map.show(result)
+        self.price_map.show(result, bars=bars)
 
 
 def detail_text(result):
