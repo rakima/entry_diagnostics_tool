@@ -92,7 +92,7 @@ def test_heatmap_matrix_selection_filter_and_import(dashboard, market, settings)
     dashboard.root.update()
     heat = compare.heatmap
     assert (
-        compare.presentation.get() == "ヒートマップ" and heat.values.get() == "色のみ"
+        compare.presentation.get() == "ヒートマップ" and heat.values.get() == "色＋数値"
     )
     compare.side.set("SELL")
     compare.render()
@@ -156,3 +156,79 @@ def test_large_heatmap_draws_visible_window_only(dashboard):
         for item in heat.canvas.find_all()
         if heat.canvas.type(item) == "text"
     )
+
+
+def test_dense_sampling_keeps_selected_and_original_levels():
+    from entry_diagnostics_tool.price_position_map import representative_marks
+
+    original = tuple(
+        PriceMark(f"SL{i}", 100 - i * 0.01, "SL", str(i), selected=i == 4)
+        for i in range(1, 21)
+    )
+    subset = representative_marks(original)
+    assert 5 <= len(subset) <= 6
+    assert {"1", "4", "20"}.issubset({m.candidate for m in subset})
+    assert len(original) == 20
+
+
+def test_mini_candles_and_candidate_detail(dashboard, market, settings):
+    from entry_diagnostics_tool.price_position_map import map_marks
+
+    sample = market(0)
+    config = MarketSettings.from_settings(settings, sample.symbol)
+    frames = {}
+    result = diagnose_market(sample, config, chart_frames=frames)
+    update = MarketUpdate(
+        result.source, result.symbol, sample.at, result, charts=frames
+    )
+    dashboard.render_update(update)
+    view = dashboard.realtime.price_map
+    assert len(view.bars) == 24 and view.bars[-1] == sample.bars["M5"][-1]
+    assert view.canvas.find_withtag("mini")
+    rendered = view.candle_redraws
+    view.render()
+    assert view.candle_redraws == rendered
+    panel = dashboard.realtime.panels["BUY"]
+    marks = map_marks(
+        result.quote,
+        panel.direction,
+        panel.names,
+        panel.options,
+        panel.selected_levels(),
+    )
+    stop = next(mark for mark in marks if mark.kind == "SL")
+    view.show_detail(stop)
+    assert (
+        stop.title in view.detail.get()
+        and "ATR" in view.detail.get()
+        and "選択可" in view.detail.get()
+    )
+    view.choose("SL", stop.candidate)
+    assert panel.selected_levels()["SL"].id == stop.candidate
+
+
+def test_heatmap_rr_default_and_hover_rejects_filter(dashboard, market, settings):
+    show(dashboard, market(0), settings)
+    compare = dashboard.comparison
+    dashboard.tabs.select(compare)
+    dashboard.root.update()
+    compare.render()
+    heat = compare.heatmap
+    names = next(iter(heat.rows))
+    row = heat.rows[names]
+    expected = f"{row.value('rr'):.2f}"
+    text_items = [
+        heat.canvas.itemcget(item, "text")
+        for item in heat.canvas.find_all()
+        if heat.canvas.type(item) == "text"
+    ]
+    assert any(expected in text for text in text_items)
+    heat.set_preview(names)
+    assert "クリックで選択" in heat.preview.get()
+    heat.choose(*names)
+    assert "入口" in heat.details.get() and "取り込み可" in heat.details.get()
+    compare.filters["rr"].set("999")
+    compare.apply_filters()
+    heat.set_preview(names)
+    assert "取り込み不可" in heat.preview.get()
+    assert compare.selected_row is None
