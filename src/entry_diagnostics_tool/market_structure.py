@@ -46,16 +46,21 @@ def progression(values: tuple[Pivot, ...], sign: int) -> float:
     return matches / 2
 
 
-def zones(
-    tagged: list[tuple[str, Pivot]],
-    tolerance: float,
-    at: datetime,
-) -> tuple[Zone, ...]:
+def zone_groups(tagged: list[tuple[str, Pivot]], tolerance: float):
     groups: list[list[tuple[str, Pivot]]] = []
     for item in sorted(tagged, key=lambda pair: pair[1].price):
         if not groups or item[1].price - groups[-1][0][1].price > tolerance:
             groups.append([])
         groups[-1].append(item)
+    return groups
+
+
+def zones(
+    tagged: list[tuple[str, Pivot]],
+    tolerance: float,
+    at: datetime,
+) -> tuple[Zone, ...]:
+    groups = zone_groups(tagged, tolerance)
     result = []
     for group in groups:
         prices = [pivot.price for _, pivot in group]

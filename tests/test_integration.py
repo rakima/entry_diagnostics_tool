@@ -11,6 +11,7 @@ import pytest
 from entry_diagnostics_tool.csv_source import CSVSource
 from entry_diagnostics_tool.engine import diagnose
 from entry_diagnostics_tool.gui import direction_text
+from entry_diagnostics_tool.market_diagnosis import MarketSettings, diagnose_market
 from entry_diagnostics_tool.model import FRAMES, DataError
 from entry_diagnostics_tool.mt5_source import ClockPeriod, MT5Source, normalize
 from entry_diagnostics_tool.service import DiagnosticService
@@ -235,7 +236,11 @@ def test_csv_gui_model_persistence_and_replay(market, settings, tmp_path):
                 for row in rows
             )
     history = History(tmp_path / "db.sqlite3")
-    service = DiagnosticService(CSVSource(tmp_path), settings, history)
+    source = CSVSource(tmp_path)
+    objective = MarketSettings.from_settings(settings, snapshot.symbol)
+    loaded = source.read(snapshot.symbol, settings.symbols[snapshot.symbol])
+    assert diagnose_market(loaded, objective) == diagnose_market(snapshot, objective)
+    service = DiagnosticService(source, settings, history)
     first = service.update("USTEC", manual=False)
     assert first.result == diagnose(snapshot, settings)
     assert "トレンド" in direction_text(first.result.buy)

@@ -31,7 +31,7 @@ class Indicators:
     rsi: float
 
 
-def calculate(bars: tuple[Bar, ...], rules: Rules) -> Indicators:
+def series(bars: tuple[Bar, ...], rules: Rules):
     closes = [bar.close for bar in bars]
     averages = [ema(closes, period) for period in rules.ema_periods]
     changes = [bar.close - previous.close for previous, bar in itertools.pairwise(bars)]
@@ -44,6 +44,15 @@ def calculate(bars: tuple[Bar, ...], rules: Rules) -> Indicators:
         for previous, bar in itertools.pairwise(bars)
     ]
     atrs = wilder(ranges, rules.atr_period)
+    return averages, changes, ranges, atrs
+
+
+def calculate(bars: tuple[Bar, ...], rules: Rules) -> Indicators:
+    return summarize(series(bars, rules), rules)
+
+
+def summarize(values, rules) -> Indicators:
+    averages, changes, ranges, atrs = values
     baseline = median(atrs[-31:-1])
     gain = wilder([max(change, 0) for change in changes], rules.rsi_period)[-1]
     loss = wilder([max(-change, 0) for change in changes], rules.rsi_period)[-1]

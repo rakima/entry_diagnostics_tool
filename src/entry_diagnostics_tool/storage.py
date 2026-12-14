@@ -8,6 +8,8 @@ from datetime import datetime
 from .config import Rules, Settings, SymbolConfig
 from .model import Bar, Quote, Snapshot
 
+MARKET_APPLICATION_ID = 0x45444D44
+
 
 def serialize(value):
     return json.dumps(
@@ -103,10 +105,19 @@ class History:
         at = diagnosis.at.isoformat()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self.connect()) as db, db:
-            db.executescript("""
+            if (
+                db.execute("PRAGMA application_id").fetchone()[0]
+                == MARKET_APPLICATION_ID
+            ):
+                raise ValueError(
+                    "Legacy scoring cannot write to objective market history"
+                )
+            db.execute("""
                 CREATE TABLE IF NOT EXISTS bar_sets (
                     hash TEXT PRIMARY KEY, payload TEXT NOT NULL
-                );
+                )
+                """)
+            db.execute("""
                 CREATE TABLE IF NOT EXISTS diagnoses (
                     id INTEGER PRIMARY KEY,
                     source TEXT NOT NULL, symbol TEXT NOT NULL, broker_symbol TEXT NOT NULL,
@@ -114,11 +125,12 @@ class History:
                     config TEXT NOT NULL, bars_hash TEXT REFERENCES bar_sets(hash),
                     market TEXT, result TEXT NOT NULL, changes TEXT NOT NULL,
                     buy_score INTEGER, sell_score INTEGER
-                );
+                )
+                """)
+            db.execute("""
                 CREATE INDEX IF NOT EXISTS diagnostics_series
                     ON diagnoses(source, symbol, broker_symbol, version, config_hash, evaluated_at, id);
             """)
-            db.execute("BEGIN IMMEDIATE")
             row = db.execute(
                 """
                 SELECT result FROM diagnoses WHERE source=? AND symbol=? AND broker_symbol=?
