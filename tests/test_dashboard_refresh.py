@@ -1,6 +1,7 @@
 from concurrent.futures import Future
 from dataclasses import replace
 from datetime import timedelta
+from types import SimpleNamespace
 
 from entry_diagnostics_tool.gui import Dashboard
 from entry_diagnostics_tool.market_diagnosis import MarketSettings, diagnose_market
@@ -42,6 +43,7 @@ def dashboard():
             self.scope, self.result = scope, result
 
     view.simulator = Simulator()
+    view.comparison = SimpleNamespace(show=lambda *_: None)
     view.active_warnings = set()
     view.summary = Display()
     view.update_notice = Display()

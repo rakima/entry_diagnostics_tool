@@ -4,8 +4,9 @@ from tkinter import ttk
 from zoneinfo import ZoneInfo
 
 from .display_numbers import price_label
-from .display_widgets import MetricRow
+from .display_widgets import MetricRow, RatioBar
 from .realtime_view import ScrollPane
+from .reference_display import level_origin, numbered_levels
 
 JST = ZoneInfo("Asia/Tokyo")
 STATE = {
@@ -111,6 +112,7 @@ class DirectionPanel(ttk.LabelFrame):
         )
         self.selectors = {}
         self.options = {}
+        self.names = {}
         self.keys = {}
         self.on_selection = None
         self.direction = None
@@ -145,7 +147,7 @@ class DirectionPanel(ttk.LabelFrame):
         if self.on_selection:
             self.on_selection()
 
-    def show(self, direction, bands, cost):
+    def show(self, direction, bands, cost, *, atr=None, tick=None):
         self.direction, self.bands, self.cost = direction, bands, cost
         if direction is None:
             self.initialized.clear()
@@ -162,19 +164,21 @@ class DirectionPanel(ttk.LabelFrame):
                 )
             )
         lost = []
+        self.names.clear()
         for kind in ("SL", "TP"):
             combo = self.selectors[kind]
-            levels = (
-                getattr(direction, "stops" if kind == "SL" else "targets")
-                if direction
-                else ()
-            )
-            options = self.options[kind] = [
-                level for level in levels if level.reason is None
-            ]
+            named = numbered_levels(direction, kind) if direction else ()
+            options = self.options[kind] = [level for _, level in named]
+            self.names.update({level.id: name for name, level in named})
             labels = [
-                f"{level.id}  {number(level.exit_price, exact=True)}"
-                for level in options
+                f"{name} | {price_label(level.exit_price, tick)} | 距離 {number(level.distance)}"
+                + (
+                    f" | {number(level.distance / atr)} ATR"
+                    if atr and atr > 0
+                    else " | ― ATR"
+                )
+                + f" | {level_origin(level, bands)}"
+                for name, level in named
             ]
             if tuple(combo["values"]) != tuple(labels):
                 combo.configure(values=labels)
@@ -215,7 +219,7 @@ class DirectionPanel(ttk.LabelFrame):
             return
         selected = self.selected_levels()
         lines = [
-            f"{kind} {level.id}  構造 {price_label(level.structure_price)} → 出口 {price_label(level.exit_price)}"
+            f"{self.names[level.id]}  出口 {price_label(level.exit_price)}  ／  {level_origin(level, self.bands)}"
             for kind, level in selected.items()
         ]
         pair = None
@@ -264,7 +268,9 @@ class MarketView(ScrollPane):
             labelwidget=ttk.Label(quote_box, textvariable=self.price_heading)
         )
         quote_box.pack(fill="x", padx=8, pady=4)
-        self.quote_metrics = MetricRow(quote_box, ("Bid", "Ask", "スプレッド"))
+        self.quote_metrics = MetricRow(
+            quote_box, ("Bid", "Ask", "スプレッド", "データ状態")
+        )
         self.quote_metrics.pack(fill="x")
         self.prices = tk.StringVar(master=self, value="―")
         flexible_label(quote_box, textvariable=self.prices).pack(fill="x")
@@ -274,7 +280,16 @@ class MarketView(ScrollPane):
         self.cells = {}
         self.array_labels = {}
         for col, title in enumerate(
-            ("時間足", "EMA配列", "EMA差", "ATR", "RSI", "確定足 JST", "状態")
+            (
+                "時間足",
+                "EMA配列",
+                "EMA差",
+                "ATR",
+                "RSI",
+                "確定足 JST",
+                "状態",
+                "高値／安値更新",
+            )
         ):
             frame.columnconfigure(col, weight=1)
             label = ttk.Label(frame, text=title, foreground="#294f70")
@@ -282,7 +297,7 @@ class MarketView(ScrollPane):
             self.columns.append(label)
         for row, timeframe in enumerate(("M5", "M15", "H1"), start=1):
             ttk.Label(frame, text=timeframe).grid(row=row, column=0, sticky="w")
-            for col in range(1, 7):
+            for col in range(1, 8):
                 var = self.cells[timeframe, col] = tk.StringVar(master=self, value="―")
                 label = flexible_label(frame, textvariable=var)
                 if col == 1:
@@ -300,6 +315,8 @@ class MarketView(ScrollPane):
             volatility_box, ("M5 ATR", "M5 ATR相対水準", "M5 TR/前回ATR")
         )
         self.vol_metrics.pack(fill="x")
+        self.vol_ratio_bar = RatioBar(volatility_box)
+        self.vol_ratio_bar.pack(fill="x", pady=3)
         self.volatility = tk.StringVar(master=self, value="―")
         flexible_label(volatility_box, textvariable=self.volatility).pack(fill="x")
         self.structure = self.section(box, "価格構造・Bidからの距離")
@@ -337,6 +354,7 @@ class MarketView(ScrollPane):
 
     def mark_previous(self):
         self.price_heading.set("前回の価格・取引コスト")
+        self.quote_metrics.metrics["データ状態"].set("前回結果")
 
     def show(self, result):
         self.result = result
@@ -351,8 +369,9 @@ class MarketView(ScrollPane):
             )
         self.price_heading.set(title)
         if result is None:
-            self.quote_metrics.show("―", "―", "―")
+            self.quote_metrics.show("―", "―", "―", "未取得")
             self.vol_metrics.show("―", "―", "―")
+            self.vol_ratio_bar.show(None)
             for var in (
                 self.prices,
                 self.structure,
@@ -377,9 +396,11 @@ class MarketView(ScrollPane):
             price_label(quote.bid if quote else None, cost.tick_size),
             price_label(quote.ask if quote else None, cost.tick_size),
             number(cost.spread),
+            STATE[result.availability.state],
         )
         m5 = result.frames[0]
         self.vol_metrics.show(number(m5.atr), number(m5.atr_ratio), number(m5.tr_ratio))
+        self.vol_ratio_bar.show(m5.atr_ratio)
         self.prices.set(
             f"スプレッド/ATR {number(cost.spread_atr)}  ／  ティック {number(cost.tick_size)}"
             f"  ／  追加往復コスト {number(cost.extra_cost)}  ／  {state_text(cost.availability)}"
@@ -398,6 +419,7 @@ class MarketView(ScrollPane):
                 number(frame.rsi),
                 instant(frame.closed_at),
                 STATE[frame.availability.state],
+                f"{UPDATE.get(frame.high_update, '―')} / {UPDATE.get(frame.low_update, '―')}",
             )
             for col, value in enumerate(values, start=1):
                 self.cells[frame.frame, col].set(value)
@@ -443,7 +465,13 @@ class MarketView(ScrollPane):
         self.volatility.set("\n".join(volatility))
         self.warnings.set("\n".join([state_text(result.availability), *quality]))
         for direction in result.directions:
-            self.panels[direction.side].show(direction, result.bands, cost.extra_cost)
+            self.panels[direction.side].show(
+                direction,
+                result.bands,
+                cost.extra_cost,
+                atr=m5.atr,
+                tick=cost.tick_size,
+            )
 
 
 def detail_text(result):

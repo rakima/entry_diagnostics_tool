@@ -63,3 +63,30 @@ class WidthComparison(tk.Canvas):
                     fill=color,
                     outline="",
                 )
+
+
+class RatioBar(tk.Canvas):
+    """Neutral ratio scale with an explicit 1× baseline."""
+
+    def __init__(self, parent):
+        super().__init__(parent, height=24, background="#ffffff", highlightthickness=0)
+        self.value = None
+        self.bind("<Configure>", lambda _: self.draw())
+
+    def show(self, value):
+        self.value = value
+        self.draw()
+
+    def draw(self):
+        self.delete("all")
+        width = self.winfo_width() - 30
+        if width <= 0 or self.value is None:
+            return
+        maximum = max(2.0, self.value)
+        baseline = 10 + width / maximum
+        self.create_rectangle(10, 4, 10 + width, 11, fill="#e1e9f0", outline="")
+        self.create_rectangle(
+            10, 4, 10 + width * (self.value / maximum), 11, fill="#6c8ca9", outline=""
+        )
+        self.create_line(baseline, 2, baseline, 14, fill="#263d55")
+        self.create_text(baseline, 18, text="1.0×", fill="#263d55")
