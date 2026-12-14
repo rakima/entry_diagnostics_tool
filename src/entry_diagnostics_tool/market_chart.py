@@ -1,13 +1,14 @@
 import tkinter as tk
 from datetime import timedelta
 from math import isfinite
-from tkinter import ttk
+from tkinter import font, ttk
 
-from .chart_model import gap_indices, plot_geometry, reference_lines
+from .chart_model import gap_indices, place_labels, plot_geometry, reference_lines
 from .display_numbers import axis_price, price_label
 from .market_view import JST, flexible_label, state_text
 from .model import FRAMES
 from .realtime_view import ScrollPane
+from .reference_display import numbered_levels
 
 EMA_COLORS = ("#2e73b8", "#a66315", "#7852a5")
 LEVEL_COLORS = {
@@ -194,7 +195,13 @@ class MarketChart(ScrollPane):
         center = low / 2 + high / 2
         spread = max(high / 2 - low / 2, abs(center) * 1e-12, 1e-300)
         low, high = center - spread * 1.18, center + spread * 1.18
-        left, right = 48, canvas.winfo_width() - 92
+        width = canvas.winfo_width()
+        gutter = (
+            min(width * 0.43, 275 * self.winfo_fpixels("1i") / 96)
+            if canvas is self.price_canvas
+            else 92
+        )
+        left, right = (76 if canvas is self.price_canvas else 48), width - gutter
         top, bottom = 12, canvas.winfo_height() - 26
         if right <= left or bottom <= top or not (isfinite(low) and isfinite(high)):
             return None
@@ -214,7 +221,11 @@ class MarketChart(ScrollPane):
             row = y(value)
             canvas.create_line(left, row, right + 20, row, fill="#e3eaf2")
             canvas.create_text(
-                right + 24, row, anchor="w", text=axis_price(value, tick), fill=MUTED
+                (left - 5 if canvas is self.price_canvas else right + 24),
+                row,
+                anchor=("e" if canvas is self.price_canvas else "w"),
+                text=axis_price(value, tick),
+                fill=MUTED,
             )
         for index in sorted(
             {0, len(bars) // 4, len(bars) // 2, 3 * len(bars) // 4, len(bars) - 1}
@@ -277,13 +288,10 @@ class MarketChart(ScrollPane):
                     pos, base, pos - 4, tip, pos + 4, tip, fill=INK, tags="swing"
                 )
         self.curves(chart, ema, gaps, x, y, EMA_COLORS)
-        for value, label in ((analysis.high, "直近高値"), (analysis.low, "直近安値")):
+        for value in (analysis.high, analysis.low):
             if value is not None and low <= value <= high:
                 chart.create_line(
                     left, y(value), right, y(value), fill="#8e9eae", dash=(1, 4)
-                )
-                chart.create_text(
-                    left + 4, y(value) - 7, anchor="w", text=label, fill=MUTED
                 )
         for band_low, band_high, _ in bands:
             if band_high >= low and band_low <= high:
@@ -335,53 +343,117 @@ class MarketChart(ScrollPane):
         bid = result.quote.bid if result.quote else None
         ask = result.quote.ask if result.quote else None
         tick = result.costs.tick_size
-        for name, value in (("Bid", bid), ("Ask", ask)):
-            if value is not None and low <= value <= high:
-                row = y(value)
-                chart.create_line(
-                    left,
-                    row,
-                    right,
-                    row,
-                    fill="#418baf",
-                    dash=(4, 3) if name == "Bid" else (1, 3),
-                    tags="quote_overlay",
-                )
         side = self.overlay.get()
         direction = next(
             (item for item in result.directions if item.side == side), None
         )
         selected = self.get_levels(side, result) if direction else {}
         lines = reference_lines(direction, selected)
+        labels = []
         legend = []
-        for title, price, kind in lines:
+        named = (
+            {
+                kind: next(
+                    (
+                        name
+                        for name, level in numbered_levels(direction, kind)
+                        if level == selected.get(kind)
+                    ),
+                    kind,
+                )
+                for kind in ("SL", "TP")
+            }
+            if direction
+            else {}
+        )
+        for title, value, kind in (("Bid", bid, "Bid"), ("Ask", ask, "Ask"), *lines):
+            if value is None:
+                continue
+            inside = low <= value <= high
+            value_text = price_label(value, tick)
             legend.append(
-                f"{title} {price_label(price, tick)}"
-                + ("（表示範囲外）" if not low <= price <= high else "")
+                f"{title} {value_text}" + ("（表示範囲外）" if not inside else "")
             )
-            if low <= price <= high:
-                row = y(price)
-                chart.create_line(
-                    left,
-                    row,
-                    right,
-                    row,
-                    fill=LEVEL_COLORS[kind],
-                    dash=(3, 4) if kind == "structure" else (),
-                    tags="selection_overlay",
-                )
-                chart.create_text(
-                    right - 2,
-                    row - 7,
-                    anchor="e",
-                    text=title,
-                    fill=LEVEL_COLORS[kind],
-                    tags="selection_overlay",
-                )
+            if not inside:
+                continue
+            priority = {
+                "Bid": 0,
+                "Ask": 0,
+                "entry": 1,
+                "SL": 2,
+                "TP": 3,
+                "structure": 4,
+            }[kind]
+            color = LEVEL_COLORS.get(kind, "#418baf")
+            style = (
+                (4, 3)
+                if kind == "Bid"
+                else (1, 3)
+                if kind == "Ask"
+                else (3, 4)
+                if kind == "structure"
+                else ()
+            )
+            tag = "quote_overlay" if priority == 0 else "selection_overlay"
+            row = y(value)
+            chart.create_line(
+                left, row, right, row, fill=color, dash=style, tags=(tag, "price_line")
+            )
+            short = (
+                f"{named.get(kind, kind)} {'想定Ask' if side == 'SELL' else 'Bid'}出口"
+                if kind in ("SL", "TP")
+                else title
+            )
+            labels.append((row, priority, f"{short} {value_text}", color, tag))
+        line_font = font.nametofont("TkDefaultFont", root=self)
+        spacing = line_font.metrics("linespace") + 4
+        label_left = right + 83
+        max_width = chart.winfo_width() - label_left - 4
+        placements = (
+            place_labels(
+                [(row, priority) for row, priority, *_ in labels],
+                spacing,
+                chart.winfo_height() - 28,
+                spacing,
+            )
+            if max_width >= 30
+            else ()
+        )
+        for index, true_row, label_row in placements:
+            _, _, title, color, tag = labels[index]
+            if line_font.measure(title) > max_width:
+                while title and line_font.measure(title + "…") > max_width:
+                    title = title[:-1]
+                title += "…"
+            chart.create_line(
+                right,
+                true_row,
+                right + 5,
+                true_row,
+                label_left - 8,
+                label_row,
+                label_left - 2,
+                label_row,
+                fill=color,
+                tags=(tag, "label_guide"),
+            )
+            chart.create_text(
+                label_left,
+                label_row,
+                text=title,
+                anchor="w",
+                fill=color,
+                tags=(tag, "price_label"),
+            )
         self.bands_summary.set(
             f"Bid {price_label(bid, tick)}（長破線）  ／  Ask {price_label(ask, tick)}（点線）  ／  スプレッド {price_label(result.costs.spread)}"
             + ("\n" + "  ｜  ".join(legend) if legend else "")
-            + "\n右端の青帯：診断時点の支持抵抗帯（過去の帯は描画しません）。SELL出口線は診断時のスプレッドを使った参考Ask。"
+            + (
+                "\n省略したラベルは上の凡例を参照。"
+                if len(placements) < len(labels)
+                else ""
+            )
+            + "\n細い点線は直近高値・安値。右端の青帯：診断時点の支持抵抗帯（過去の帯は描画しません）。SELL出口線は診断時のスプレッドを使った参考Ask。"
             + (
                 "\n"
                 + "  ｜  ".join(
