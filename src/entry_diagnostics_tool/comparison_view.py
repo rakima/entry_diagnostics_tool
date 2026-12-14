@@ -5,6 +5,8 @@ from tkinter import ttk
 from .display_numbers import price_label
 from .market_view import flexible_label, instant, level_key, number, reason_text
 from .reference_comparison import comparison_rows, filter_sort
+from .reference_display import numbered_levels
+from .reference_heatmap import ReferenceHeatmap
 
 FILTERS = (
     ("最小RR", "rr", False),
@@ -56,6 +58,8 @@ class ComparisonView(ttk.Frame):
         self.limits = ()
         self.selection_key = None
         self.page = 0
+        self.selected_row = None
+        self.presentation = tk.StringVar(master=self, value="ヒートマップ")
         controls = ttk.Frame(self)
         controls.pack(fill="x")
         for variable, values in (
@@ -74,13 +78,26 @@ class ComparisonView(ttk.Frame):
                 "<<ComboboxSelected>>",
                 lambda event, var=variable: self.controls_changed(var),
             )
+        mode = ttk.Combobox(
+            controls,
+            textvariable=self.presentation,
+            values=("ヒートマップ", "詳細テーブル"),
+            state="readonly",
+            width=14,
+        )
+        mode.pack(side="left", padx=(0, 6))
+        mode.bind("<<ComboboxSelected>>", lambda _: self.change_presentation())
         ttk.Button(
-            controls, text="選択行を手動入力へ", command=self.import_selected
+            controls, text="選択を手動入力へ", command=self.import_selected
         ).pack(side="left")
         fields = ttk.LabelFrame(
             self, text="条件フィルター（空欄は適用なし）", padding=5
         )
-        fields.pack(fill="x", pady=5)
+        self.filter_panel = fields
+        self.filter_button = ttk.Button(
+            controls, text="絞り込み", command=self.toggle_filters
+        )
+        self.filter_button.pack(side="left", padx=5)
         self.filters = {}
         for index, (label, key, _) in enumerate(FILTERS):
             row, column = divmod(index, 2)
@@ -97,11 +114,14 @@ class ComparisonView(ttk.Frame):
         ttk.Button(fields, text="解除", command=self.clear_filters).grid(
             row=3, column=3, sticky="w"
         )
-        flexible_label(self, textvariable=self.status).pack(fill="x")
+        self.status_label = flexible_label(self, textvariable=self.status)
+        self.status_label.pack(fill="x")
         flexible_label(self, textvariable=self.notice, foreground="#8a4412").pack(
             fill="x"
         )
-        pager = ttk.Frame(self)
+        self.heatmap = ReferenceHeatmap(self, self.select_cell)
+        self.table_panel = ttk.Frame(self)
+        pager = ttk.Frame(self.table_panel)
         pager.pack(fill="x")
         ttk.Button(pager, text="前の100組", command=lambda: self.page_by(-1)).pack(
             side="left"
@@ -109,7 +129,7 @@ class ComparisonView(ttk.Frame):
         ttk.Button(pager, text="次の100組", command=lambda: self.page_by(1)).pack(
             side="left"
         )
-        table = ttk.Frame(self)
+        table = ttk.Frame(self.table_panel)
         table.pack(fill="both", expand=True)
         table.columnconfigure(0, weight=1)
         table.rowconfigure(0, weight=1)
@@ -137,6 +157,27 @@ class ComparisonView(ttk.Frame):
         self.visible = {}
         self.tree.bind("<<TreeviewSelect>>", self.select)
         self.bind("<Map>", lambda _: self.render())
+        self.change_presentation()
+
+    def toggle_filters(self):
+        if self.filter_panel.winfo_manager():
+            self.filter_panel.pack_forget()
+        else:
+            self.filter_panel.pack(fill="x", pady=5, before=self.status_label)
+
+    def change_presentation(self):
+        heat = self.presentation.get() == "ヒートマップ"
+        (self.table_panel if heat else self.heatmap).pack_forget()
+        (self.heatmap if heat else self.table_panel).pack(fill="both", expand=True)
+        self.render()
+
+    def select_cell(self, row):
+        self.selection_key = self.row_key(row)
+        self.selected_row = row
+        self.notice.set("")
+        self.heatmap.selected = row.identity
+        self.heatmap.draw()
+        self.heatmap.show_details()
 
     def show(self, scope, result):
         if scope != self.scope:
@@ -150,7 +191,7 @@ class ComparisonView(ttk.Frame):
             self.selection_key = None
             self.notice.set("最新の条件を確認できないため選択を解除しました。")
         self.scope, self.result = scope, result
-        if self.winfo_ismapped():
+        if self.winfo_ismapped() or self.selection_key is not None:
             self.render()
 
     def row_key(self, row):
@@ -163,7 +204,8 @@ class ComparisonView(ttk.Frame):
     def select(self, _event):
         selected = self.tree.selection()
         if selected and selected[0] in self.visible:
-            self.selection_key = self.row_key(self.visible[selected[0]])
+            self.selected_row = self.visible[selected[0]]
+            self.selection_key = self.row_key(self.selected_row)
 
     def controls_changed(self, variable):
         if variable is self.purpose:
@@ -200,6 +242,9 @@ class ComparisonView(ttk.Frame):
                 return
             limits.append((key, maximum, value / 100 if key == "break_even" else value))
         self.limits = tuple(limits)
+        self.filter_button.configure(
+            text=f"絞り込み ({len(limits)})" if limits else "絞り込み"
+        )
         self.notice.set("")
         self.page = 0
         self.render()
@@ -222,6 +267,8 @@ class ComparisonView(ttk.Frame):
         self.visible.clear()
         result = self.result
         if result is None or result.availability.state == "unavailable":
+            self.selected_row = None
+            self.heatmap.set_data((), (), (), (), (), None, None)
             self.status.set("比較できる最新の診断結果がありません。")
             if self.selection_key is not None:
                 self.selection_key = None
@@ -233,13 +280,16 @@ class ComparisonView(ttk.Frame):
         atr = result.frames[0].atr
         rows, rejected = comparison_rows(direction, atr)
         matches = filter_sort(rows, self.limits, self.sort_key, self.descending)
-        if (
-            self.selection_key is not None
-            and sum(self.row_key(row) == self.selection_key for row in matches) != 1
-        ):
+        selected = (
+            [row for row in matches if self.row_key(row) == self.selection_key]
+            if self.selection_key is not None
+            else []
+        )
+        self.selected_row = selected[0] if len(selected) == 1 else None
+        if self.selection_key is not None and self.selected_row is None:
             self.selection_key = None
             self.notice.set(
-                "選択した組み合わせが現在の条件から外れたため、選択を解除しました。"
+                "選択した組み合わせが消失したか条件外になったため、選択を解除しました。"
             )
         key, descending = PURPOSES[self.purpose.get()]
         eligible = [row for row in matches if row.value(key) is not None] if key else []
@@ -272,11 +322,29 @@ class ComparisonView(ttk.Frame):
         self.status.set(
             f"{direction.side}  {basis} {instant(result.as_of)}  ／  条件一致 {len(matches)}/{len(rows)}組"
             f"  ／  不成立除外 {rejected}組  ／  {sorting}{' ↓' if self.descending else ' ↑' if self.sort_key else ''}{objective}"
-            f"  ／  表示 {start + 1 if shown else 0}–{start + len(shown)}\n"
+            + (
+                f"  ／  表示 {start + 1 if shown else 0}–{start + len(shown)}"
+                if self.presentation.get() == "詳細テーブル"
+                else ""
+            )
+            + "\n"
             + none_text
             + reason_text(direction.reasons)
         )
         tick = result.costs.tick_size
+        if self.presentation.get() == "ヒートマップ":
+            stops = tuple(name for name, _ in numbered_levels(direction, "SL"))
+            targets = tuple(name for name, _ in numbered_levels(direction, "TP"))
+            self.heatmap.set_data(
+                stops,
+                targets,
+                rows,
+                matches,
+                winners,
+                self.selected_row.identity if self.selected_row else None,
+                tick,
+            )
+            return
         for row in shown:
             pay = row.pair.payoff
             vals = (
@@ -309,10 +377,7 @@ class ComparisonView(ttk.Frame):
         self.tree.xview_moveto(horizontal)
 
     def import_selected(self):
-        selection = self.tree.selection()
-        if not selection or self.result is None:
+        if self.selected_row is None or self.result is None:
             self.notice.set("取り込む組み合わせを選択してください。")
             return
-        row = self.visible.get(selection[0])
-        if row is not None:
-            self.on_import(self.result, self.side.get(), row)
+        self.on_import(self.result, self.side.get(), self.selected_row)
