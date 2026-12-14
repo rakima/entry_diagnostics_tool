@@ -134,3 +134,7 @@ CSVの気配値は保存時点のスナップショットです。比較表の�
 ```powershell
 .\.venv\Scripts\entry-diagnostics.exe --db .\runtime\diagnostics.sqlite3 --replay 1
 ```
+
+## 検証と配布候補
+
+ローカルwheelの確認範囲、既存版からの更新、デモ端末の残存条件は[Phase 6統合検証記録](docs/phase6-integration-verification.md)を参照してください。
