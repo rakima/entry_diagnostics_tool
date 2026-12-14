@@ -26,14 +26,19 @@ def bars(months, kind, root=ROOT):
     }
 
 
-def adjacent_indices(month):
-    i = MONTHS.index(month)
-    return i, MONTHS[max(i - 1, 0) : i + 2]
+def adjacent_indices(month, months=MONTHS):
+    i = months.index(month)
+    return i, months[max(i - 1, 0) : i + 2]
 
 
-def quote_window(month, root=ROOT):
-    _, neighbors = adjacent_indices(month)
-    lo, hi = bounds(month)
+def quote_window(
+    month, root=ROOT, *, months=MONTHS, month_bounds=bounds, tail_month=None
+):
+    _, neighbors = adjacent_indices(month, months)
+    lo, hi = month_bounds(month)
+    if tail_month is not None:
+        neighbors = (*neighbors, tail_month)
+        hi += 9 * 3600 * 1000
     blocks = []
     for m in neighbors:
         path = file(m, "ticks", root)
@@ -51,27 +56,57 @@ def quote_window(month, root=ROOT):
     return t, b, a
 
 
-def candidate_indices(at, month):
-    lo, hi = bounds(month)
+def candidate_indices(
+    at, month, *, months=MONTHS, year_bounds=YEAR, month_bounds=bounds
+):
+    lo, hi = month_bounds(month)
     # Keep any old candidates outside the archive footprint in the first or
     # last owner partition, where they receive an explicit boundary reason.
-    left = YEAR[0] if month == MONTHS[0] else lo
-    right = YEAR[1] if month == MONTHS[-1] else hi
+    left = year_bounds[0] if month == months[0] else lo
+    right = year_bounds[1] if month == months[-1] else hi
     return np.flatnonzero((at * 1000 >= left) & (at * 1000 < right))
 
 
-def month_rows(month, units, root=ROOT):
+def month_rows(
+    month,
+    units,
+    root=ROOT,
+    *,
+    months=MONTHS,
+    year_bounds=YEAR,
+    month_bounds=bounds,
+    history_months=(),
+    tail_month=None,
+):
     start = time.perf_counter()
-    i, near = adjacent_indices(month)
-    t, bid, ask = quote_window(month, root)
+    i, near = adjacent_indices(month, months)
+    t, bid, ask = quote_window(
+        month, root, months=months, month_bounds=month_bounds, tail_month=tail_month
+    )
     paths = Paths(t, bid, ask)
     # M5 is small. Load all available predecessor bar partitions so the
     # historical reset-state and trailing 400 bars are exactly reproducible.
-    bars5 = bars(MONTHS[: i + 1], "M5", root)
+    if tail_month is not None:
+        near = (*near, tail_month)
+    bars5 = bars(
+        (*history_months, *months[: i + 1], *((tail_month,) if tail_month else ())),
+        "M5",
+        root,
+    )
     bars1 = bars(near, "M1", root)
-    end = min(bounds(MONTHS[-1])[1], YEAR[1])
+    end = (
+        year_bounds[1]
+        if tail_month
+        else min(month_bounds(months[-1])[1], year_bounds[1])
+    )
     loaded = time.perf_counter()
-    ix = candidate_indices(units[0]["at"], month)
+    ix = candidate_indices(
+        units[0]["at"],
+        month,
+        months=months,
+        year_bounds=year_bounds,
+        month_bounds=month_bounds,
+    )
     at0 = units[0]["at"][ix]
     f = features(bars5, at0)
     feature_done = time.perf_counter()
@@ -86,7 +121,13 @@ def month_rows(month, units, root=ROOT):
     )
     for side, unit in units.items():
         s = time.perf_counter()
-        idx = candidate_indices(unit["at"], month)
+        idx = candidate_indices(
+            unit["at"],
+            month,
+            months=months,
+            year_bounds=year_bounds,
+            month_bounds=month_bounds,
+        )
         at = unit["at"][idx]
         if not np.array_equal(at, at0):
             raise ValueError("BUY and SELL monthly timing differs")
@@ -125,7 +166,7 @@ def month_rows(month, units, root=ROOT):
                         r[f"{mode}_sl_tp_{limit}"] = (
                             labeled["first_observed_threshold"] if valid else None
                         )
-            if r["expiry_ms"] > end or decision * 1000 < bounds(MONTHS[0])[0]:
+            if r["expiry_ms"] > end or decision * 1000 < month_bounds(months[0])[0]:
                 reason = "archive_or_year_boundary"
             elif r["history"] < 400:
                 reason = "insufficient_400_m5"
@@ -144,7 +185,7 @@ def month_rows(month, units, root=ROOT):
     first = [
         r for r in rows if r["side"] == 0 and np.isfinite(r["atr"]) and r["atr"] > 0
     ]
-    lo, hi = bounds(month)
+    lo, hi = month_bounds(month)
     own = (t >= lo) & (t < hi)
     t, bid, ask = t[own], bid[own], ask[own]
     spread = (ask - bid) / 10

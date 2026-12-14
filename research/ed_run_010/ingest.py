@@ -34,7 +34,7 @@ def inventory(raw=RAW):
     return items
 
 
-def record(month, path):
+def record(month, path, *, month_bounds=bounds):
     member = f"ticks_US100_{month}.csv"
     with ZipFile(path) as archive:
         if archive.namelist() != [member]:
@@ -59,7 +59,7 @@ def record(month, path):
         "crc32": f"{info.CRC:08x}",
         "schema": list(HEADER),
         "counts": {"rows": n + int(trailing not in (b"", b"\n"))},
-        "jst_month_utc_bounds_ms": bounds(month),
+        "jst_month_utc_bounds_ms": month_bounds(month),
     }
 
 

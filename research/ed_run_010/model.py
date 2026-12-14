@@ -8,11 +8,11 @@ from research.ed_run_009.data import read
 from research.ed_run_009.model import LEVELS, OLD, replay
 
 
-def fixed_models():
+def fixed_models(year=2023, expected_count=70669):
     models = {}
     for side in (0, 1):
-        unit = replay(2023, side)
-        folder = OLD / "US100" / ("BUY", "SELL")[side] / "2023"
+        unit = replay(year, side)
+        folder = OLD / "US100" / ("BUY", "SELL")[side] / str(year)
         path = folder / "probability.parquet"
         if sha256(path) != read(folder / "complete.json")["artifacts"][path.name]:
             raise ValueError("ED006 prediction input changed")
@@ -31,7 +31,7 @@ def fixed_models():
             ) or not np.array_equal(table["candidate_id"].to_numpy(), unit["id"]):
                 raise ValueError("V0/V1 candidate mismatch")
             values = table["forecast"].to_numpy()
-            if len(values) != 70669 or not np.all(values == values[0]):
+            if len(values) != expected_count or not np.all(values == values[0]):
                 raise ValueError("Fixed V0 changed")
             if level == 1:
                 if not np.array_equal(
