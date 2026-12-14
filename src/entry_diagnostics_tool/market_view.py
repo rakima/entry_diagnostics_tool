@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 
 from .display_numbers import price_label
 from .display_widgets import MetricRow, RatioBar
+from .price_position_map import PricePositionMap
 from .realtime_view import ScrollPane
 from .reference_display import level_origin, numbered_levels
 
@@ -118,6 +119,7 @@ class DirectionPanel(ttk.LabelFrame):
         self.direction = None
         self.bands = ()
         self.cost = None
+        self.payoff = None
         self.initialized = set()
         for row, kind in enumerate(("SL", "TP"), start=1):
             ttk.Label(self, text=kind).grid(row=row, column=0, sticky="w", padx=(0, 8))
@@ -214,6 +216,7 @@ class DirectionPanel(ttk.LabelFrame):
 
     def render_payoff(self):
         if self.direction is None:
+            self.payoff = None
             self.metrics.show("―", "―", "―", "―")
             self.output.set("")
             return
@@ -233,7 +236,7 @@ class DirectionPanel(ttk.LabelFrame):
                 ),
                 None,
             )
-        payoff = pair.payoff if pair else None
+        payoff = self.payoff = pair.payoff if pair else None
         rate = (
             f"{payoff.break_even:.2%}"
             if payoff and payoff.break_even is not None
@@ -304,11 +307,15 @@ class MarketView(ScrollPane):
                     self.array_labels[timeframe] = label
                 label.grid(row=row, column=col, sticky="ew", padx=3, pady=3)
         levels = ttk.Frame(box)
-        levels.pack(fill="x", padx=8, pady=4)
+        self.levels = levels
         self.panels = {side: DirectionPanel(levels, side) for side in ("BUY", "SELL")}
         self.stacked = None
         levels.bind("<Configure>", lambda event: self.arrange_panels(event.width))
         self.arrange_panels(0)
+        self.price_map = PricePositionMap(box, self.panels, self.toggle_lists)
+        self.price_map.pack(fill="x", padx=8, pady=4)
+        for panel in self.panels.values():
+            panel.on_selection = self.price_map.render
         volatility_box = ttk.LabelFrame(box, text="ボラティリティ", padding=10)
         volatility_box.pack(fill="x", padx=8, pady=4)
         self.vol_metrics = MetricRow(
@@ -321,6 +328,12 @@ class MarketView(ScrollPane):
         flexible_label(volatility_box, textvariable=self.volatility).pack(fill="x")
         self.structure = self.section(box, "価格構造・Bidからの距離")
         self.warnings = self.section(box, "データ品質・注意事項")
+
+    def toggle_lists(self):
+        if self.levels.winfo_manager():
+            self.levels.pack_forget()
+        else:
+            self.levels.pack(fill="x", padx=8, pady=4, after=self.price_map)
 
     def arrange_panels(self, width):
         stacked = width < 950
@@ -353,6 +366,7 @@ class MarketView(ScrollPane):
         return variable
 
     def mark_previous(self):
+        self.price_map.show(self.result, previous=True)
         self.price_heading.set("前回の価格・取引コスト")
         self.quote_metrics.metrics["データ状態"].set("前回結果")
 
@@ -382,6 +396,7 @@ class MarketView(ScrollPane):
                 var.set("―")
             for panel in self.panels.values():
                 panel.show(None, (), None)
+            self.price_map.show(None)
             return
         settings = result.settings
         headers = (
@@ -472,6 +487,7 @@ class MarketView(ScrollPane):
                 atr=m5.atr,
                 tick=cost.tick_size,
             )
+        self.price_map.show(result)
 
 
 def detail_text(result):
