@@ -51,7 +51,7 @@ class MarketService:
         at = self.clock()
         result = diagnose_market(snapshot, config)
         key = (
-            result.frames[0].closed_at,
+            tuple(frame.closed_at for frame in result.frames),
             result.availability,
             result.quote_state,
             result.structure_state,
