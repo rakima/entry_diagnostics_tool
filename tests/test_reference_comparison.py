@@ -95,6 +95,8 @@ def test_comparison_import_preserves_then_clears_selection(tk_root, market, sett
         update = MarketUpdate(result.source, result.symbol, result.evaluated_at, result)
         view.render_update(update)
         comparison = view.comparison
+        comparison.presentation.set("詳細テーブル")
+        comparison.change_presentation()
         view.tabs.select(comparison)
         tk_root.update()
         comparison.render()
