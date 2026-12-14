@@ -110,11 +110,12 @@ def test_market_view_and_candidate_correspondence(
     view = Dashboard(tk_root, service)
     monkeypatch.setattr(view, "refresh", lambda _manual: None)
     tk_root.update()
-    assert [view.tabs.tab(index, "text") for index in range(5)] == [
+    assert [view.tabs.tab(index, "text") for index in range(6)] == [
         "市場診断",
         "チャート",
         "診断詳細",
         "シミュレーター",
+        "参考条件比較",
         "設定",
     ]
     from entry_diagnostics_tool import engine
@@ -160,7 +161,9 @@ def test_market_view_and_candidate_correspondence(
         ),
     )
     panel.show(updated, result.bands, result.costs.extra_cost)
-    assert panel.keys["SL"] == key and stop.get().startswith("new-")
+    assert panel.keys["SL"] == key and panel.options["SL"][
+        stop.current()
+    ].id.startswith("new-")
     changed = replace(
         updated,
         stops=tuple(
