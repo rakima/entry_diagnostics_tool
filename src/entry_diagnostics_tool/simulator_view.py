@@ -2,6 +2,7 @@ import tkinter as tk
 from datetime import UTC, datetime
 from tkinter import ttk
 
+from .display_widgets import MetricRow, WidthComparison
 from .market_view import JST, flexible_label, reason_text
 from .realtime_view import ScrollPane
 from .simulator import FIELDS, InputScope, Provenance, import_mode, simulate
@@ -37,6 +38,7 @@ class SimulatorView(ScrollPane):
         self.input_scope = None
         self.latest = None
         self.provenance = None
+        self.field_origins = {}
         self.imported_as = None
         self.side = tk.StringVar(master=self, value="BUY")
         self.values = {
@@ -45,6 +47,7 @@ class SimulatorView(ScrollPane):
         }
         self.context = tk.StringVar(master=self)
         self.origin = tk.StringVar(master=self)
+        self.field_source = tk.StringVar(master=self)
         self.mismatch = tk.StringVar(master=self)
         self.notice = tk.StringVar(master=self)
         self.output = tk.StringVar(master=self)
@@ -53,22 +56,40 @@ class SimulatorView(ScrollPane):
         self.price_sides = tk.StringVar(master=self)
 
         source = self.section("取り込み元")
-        for variable in (self.context, self.mode, self.origin, self.mismatch):
+        for variable in (
+            self.context,
+            self.mode,
+            self.field_source,
+            self.origin,
+            self.mismatch,
+        ):
             flexible_label(source, textvariable=variable).pack(fill="x")
         actions = self.section("参考値の取り込み")
-        ttk.Button(actions, text="現在価格を取り込む", command=self.import_live).pack(
-            anchor="w", pady=2
-        )
-        ttk.Button(
-            actions,
-            text="表示時点の入口を取り込む（CSV・参考）",
-            command=self.import_historical,
-        ).pack(anchor="w", pady=2)
-        ttk.Button(
-            actions,
-            text="選択中の参考条件を取り込む（表示時点）",
-            command=self.import_reference,
-        ).pack(anchor="w", pady=2)
+        buttons = ttk.Frame(actions)
+        buttons.pack(fill="x")
+        controls = [
+            ttk.Button(buttons, text=title, command=action)
+            for title, action in (
+                ("現在価格を取り込む", self.import_live),
+                ("CSV・参考時点の入口", self.import_historical),
+                ("選択中の参考条件を取り込む", self.import_reference),
+            )
+        ]
+
+        def place_actions(event):
+            wide = event.width >= sum(
+                button.winfo_reqwidth() + 12 for button in controls
+            )
+            for index, button in enumerate(controls):
+                button.grid(
+                    row=0 if wide else index,
+                    column=index if wide else 0,
+                    sticky="w",
+                    padx=(0, 8),
+                    pady=2,
+                )
+
+        buttons.bind("<Configure>", place_actions)
         flexible_label(actions, textvariable=self.notice, foreground="#85521c").pack(
             fill="x"
         )
@@ -98,6 +119,10 @@ class SimulatorView(ScrollPane):
         )
 
         result = self.section("損益計算")
+        self.metrics = MetricRow(result, ("損失幅", "利益幅", "RR", "理論損益分岐勝率"))
+        self.metrics.pack(fill="x")
+        self.comparison = WidthComparison(result)
+        self.comparison.pack(fill="x")
         flexible_label(result, textvariable=self.output).pack(fill="x")
         flexible_label(result, textvariable=self.validation, foreground="#85521c").pack(
             fill="x"
@@ -106,8 +131,9 @@ class SimulatorView(ScrollPane):
             result,
             text="理論損益分岐勝率は入力した利確・損切りの二結果に基づく計算値です。予測勝率ではありません。",
         ).pack(fill="x", pady=(4, 0))
-        for variable in (self.side, *self.values.values()):
-            variable.trace_add("write", self.edited)
+        self.side.trace_add("write", lambda *_: self.edited(None))
+        for name, variable in self.values.items():
+            variable.trace_add("write", lambda *_, field=name: self.edited(field))
         self.render()
 
     def section(self, title):
@@ -137,7 +163,7 @@ class SimulatorView(ScrollPane):
         if self.provenance:
             source = self.provenance
             self.origin.set(
-                f"入力元  {source.broker_symbol}（{source.scope.symbol}）  {source.source.upper()}  "
+                f"ATR・ティック参照元  {source.broker_symbol}（{source.scope.symbol}）  {source.source.upper()}  "
                 f"接続世代 {source.scope.connection}  ／  {self.imported_as}  ／  参考時点 {'あり' if source.reference else 'なし'}\n"
                 f"気配 {timestamp(source.quote_time)}  評価 {timestamp(source.evaluated_at)}  使用時点 {timestamp(source.as_of)}\n"
                 f"ティック {formatted(source.tick)}  M5 ATR {formatted(source.atr)}  ATR確定時刻 {timestamp(source.atr_at)}"
@@ -148,13 +174,25 @@ class SimulatorView(ScrollPane):
             )
         else:
             self.origin.set("入力元  ―")
+        fields = []
+        for field, variable in self.values.items():
+            origin = self.field_origins.get(field)
+            if origin is None:
+                value = "手動入力" if variable.get() else "未入力"
+            else:
+                mode, data = origin
+                value = f"{mode} {data.source.upper()} {timestamp(data.quote_time)}"
+            fields.append(f"{LABEL[field]}  {value}")
+        self.field_source.set("  ／  ".join(fields))
         self.mismatch.set(
             "入力元と現在選択の銘柄または接続世代が異なります。現在の銘柄の条件として使用する場合は、入力をクリアするか参考条件を一括で取り込んでください。"
             if scope is not None and scope != self.scope
             else ""
         )
 
-    def edited(self, *_args):
+    def edited(self, field):
+        if field is not None:
+            self.field_origins.pop(field, None)
         if self.input_scope is None and (
             any(self.values[field].get() for field in FIELDS[:-1])
             or self.values["cost"].get() != "0"
@@ -166,6 +204,7 @@ class SimulatorView(ScrollPane):
         for field, var in self.values.items():
             var.set("0" if field == "cost" else "")
         self.input_scope = self.provenance = self.imported_as = None
+        self.field_origins.clear()
         self.notice.set("")
         self.render()
 
@@ -195,6 +234,8 @@ class SimulatorView(ScrollPane):
         self.values["entry"].set(
             str(quote.ask if self.side.get() == "BUY" else quote.bid)
         )
+        self.field_origins["entry"] = (self.imported_as, self.provenance)
+        self.show_origin()
         self.notice.set(
             "入口だけ取り込みました。SL・TP・追加往復コストは入力欄の値を使います。"
         )
@@ -229,6 +270,8 @@ class SimulatorView(ScrollPane):
         )
         for field, value in zip(FIELDS, values):
             self.values[field].set(str(value))
+            self.field_origins[field] = ("参考条件", self.provenance)
+        self.show_origin()
         self.notice.set(f"{side}の入口・SL・TP・追加往復コストを一括で取り込みました。")
 
     def set_provenance(self, mode, result):
@@ -254,10 +297,14 @@ class SimulatorView(ScrollPane):
         break_even = (
             f"{pay.break_even:.4%}" if pay and pay.break_even is not None else "―"
         )
-        lines = [
-            f"損失幅 {formatted(pay.loss if pay else None)}  ／  利益幅 {formatted(pay.reward if pay else None)}  ／  追加往復コスト {formatted(outcome.cost)}",
-            f"RR {formatted(pay.rr if pay else None)}  ／  理論損益分岐勝率 {break_even}",
-        ]
+        self.metrics.show(
+            formatted(pay.loss if pay else None),
+            formatted(pay.reward if pay else None),
+            formatted(pay.rr if pay else None),
+            break_even,
+        )
+        self.comparison.show(pay.loss if pay else None, pay.reward if pay else None)
+        lines = [f"追加往復コスト {formatted(outcome.cost)}"]
         if outcome.atr_distances is None:
             lines.append("ATR換算  ―")
         else:

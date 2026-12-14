@@ -173,7 +173,7 @@ def test_reference_copies_current_selection_and_blocks_previous(
         for pair in panel.direction.pairs
         if (pair.stop_id, pair.target_id) == (selected["SL"].id, selected["TP"].id)
     )
-    assert f"RR {expected.rr:.8g}" in sim.output.get()
+    assert sim.metrics.metrics["RR"].get() == f"{expected.rr:.8g}"
     assert "CSV" in sim.origin.get() and "表示時点の仮想条件" in sim.origin.get()
     original = sim.values["target"].get()
     if len(panel.options["TP"]) > 1:
@@ -252,6 +252,32 @@ def test_simulator_resizes_and_scrolls(dashboard, tk_root, scale):
     sim.values["stop"].set("99")
     sim.values["target"].set("102")
     tk_root.update()
-    assert "RR 2" in sim.output.get()
+    assert sim.metrics.metrics["RR"].get() == "2"
     sim.canvas.yview_moveto(1)
     assert sim.canvas.yview()[1] == 1
+
+
+def test_field_provenance_survives_entry_only_copy_and_manual_edit(
+    dashboard, market, settings
+):
+    sample = market(0)
+    result = display(dashboard, sample, settings)
+    sim = dashboard.simulator
+    assert result.directions[1].pairs
+    sim.side.set("SELL")
+    sim.import_reference()
+    original_sl = sim.field_origins["stop"]
+    assert sim.field_origins["entry"][1].quote_time == sample.quote.time
+    next_sample = replace(
+        sample,
+        quote=replace(sample.quote, time=sample.quote.time + timedelta(seconds=1)),
+        at=sample.at + timedelta(seconds=1),
+    )
+    display(dashboard, next_sample, settings)
+    sim.import_historical()
+    assert sim.field_origins["entry"][1].quote_time == next_sample.quote.time
+    assert sim.field_origins["stop"] == original_sl
+    sim.values["stop"].set("1030")
+    assert "stop" not in sim.field_origins and "SL  手動入力" in sim.field_source.get()
+    assert sim.field_origins["target"][1].quote_time == sample.quote.time
+    assert sim.provenance.quote_time == next_sample.quote.time
