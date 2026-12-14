@@ -33,6 +33,15 @@ class MarketDisplay:
 def dashboard():
     view = Dashboard.__new__(Dashboard)
     view.displayed = None
+    view.connection_generation = 1
+    view.symbol = Display()
+    view.symbol.get = lambda: view.symbol.value
+
+    class Simulator:
+        def set_market(self, scope, result):
+            self.scope, self.result = scope, result
+
+    view.simulator = Simulator()
     view.active_warnings = set()
     view.summary = Display()
     view.update_notice = Display()

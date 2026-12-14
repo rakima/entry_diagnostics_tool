@@ -194,20 +194,24 @@ class DirectionPanel(ttk.LabelFrame):
             )
         self.render_payoff()
 
+    def selected_levels(self):
+        return {
+            kind: self.options[kind][index]
+            for kind, combo in self.selectors.items()
+            if (index := combo.current()) >= 0
+        }
+
     def render_payoff(self):
         if self.direction is None:
             self.output.set("")
             return
-        selected = {}
+        selected = self.selected_levels()
         lines = []
-        for kind, combo in self.selectors.items():
-            index = combo.current()
-            if index >= 0:
-                level = selected[kind] = self.options[kind][index]
-                lines.append(
-                    f"{kind} 構造 {number(level.structure_price, exact=True)}  ／  バッファ {number(level.buffer)}  ／  "
-                    f"出口換算 {number(level.unrounded_exit, exact=True)} → {number(level.exit_price, exact=True)}"
-                )
+        for kind, level in selected.items():
+            lines.append(
+                f"{kind} 構造 {number(level.structure_price, exact=True)}  ／  バッファ {number(level.buffer)}  ／  "
+                f"出口換算 {number(level.unrounded_exit, exact=True)} → {number(level.exit_price, exact=True)}"
+            )
         pair = None
         if len(selected) == 2:
             pair = next(

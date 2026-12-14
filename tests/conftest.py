@@ -1,3 +1,4 @@
+import tkinter as tk
 from datetime import UTC, datetime, timedelta
 from math import sin
 
@@ -56,3 +57,25 @@ def market():
         )
 
     return build
+
+
+@pytest.fixture(scope="session")
+def tk_app():
+    try:
+        root = tk.Tk()
+    except tk.TclError as error:
+        pytest.skip(f"Tkディスプレイを利用できません: {error}")
+    root.withdraw()
+    yield root
+    root.destroy()
+
+
+@pytest.fixture
+def tk_root(tk_app):
+    scale = tk_app.tk.call("tk", "scaling")
+    root = tk.Toplevel(tk_app)
+    yield root
+    for identifier in root.tk.splitlist(root.tk.call("after", "info")):
+        root.after_cancel(identifier)
+    root.destroy()
+    tk_app.tk.call("tk", "scaling", scale)

@@ -140,3 +140,24 @@ def test_mt5_partial_source_keeps_other_frames(market, settings, tmp_path):
     assert result.quote == sample.quote
     assert [frame.atr is not None for frame in result.frames] == [True, False, True]
     assert result.frames[1].availability.reasons == ("insufficient_bars",)
+
+
+@pytest.mark.parametrize("frame", ("M15", "H1"))
+def test_late_timeframe_close_with_same_m5_is_saved(market, settings, tmp_path, frame):
+    sample = market()
+    rows = sample.bars[frame]
+    shift = rows[-1].opened - rows[-2].opened
+    lagged = tuple(replace(row, opened=row.opened - shift) for row in rows)
+    source = Source(replace(sample, bars={**sample.bars, frame: lagged}))
+    history = MarketHistory(tmp_path / "market.sqlite3")
+    service = MarketService(source, settings, history, clock=lambda: sample.at)
+    first = service.update(sample.symbol, manual=False)
+    source.sample = sample
+    second = service.update(sample.symbol, manual=False)
+    assert first.result.availability == second.result.availability
+    assert [item.availability for item in first.result.frames] == [
+        item.availability for item in second.result.frames
+    ]
+    assert first.result.frames[0].closed_at == second.result.frames[0].closed_at
+    assert second.history_id == first.history_id + 1
+    assert service.update(sample.symbol, manual=False).history_id == second.history_id

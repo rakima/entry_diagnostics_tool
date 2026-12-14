@@ -15,7 +15,18 @@ class Payoff:
     reason: str | None
 
 
-def payoff(side: Side, entry: float, stop: float, target: float, cost: float) -> Payoff:
+def directed_distances(side: Side, entry: Decimal, stop: Decimal, target: Decimal):
+    sign = 1 if side == "BUY" else -1
+    return sign * (entry - stop), sign * (target - entry)
+
+
+def payoff(
+    side: Side,
+    entry: float | Decimal,
+    stop: float | Decimal,
+    target: float | Decimal,
+    cost: float | Decimal,
+) -> Payoff:
     if (
         side not in ("BUY", "SELL")
         or not all(isfinite(value) and value > 0 for value in (entry, stop, target))
@@ -24,8 +35,7 @@ def payoff(side: Side, entry: float, stop: float, target: float, cost: float) ->
     ):
         return Payoff(None, None, None, None, "invalid_input")
     e, sl, tp, c = (Decimal(str(value)) for value in (entry, stop, target, cost))
-    sign = 1 if side == "BUY" else -1
-    raw_loss, raw_reward = sign * (e - sl), sign * (tp - e)
+    raw_loss, raw_reward = directed_distances(side, e, sl, tp)
     if raw_loss <= 0 or raw_reward <= 0:
         return Payoff(None, None, None, None, "invalid_price_order")
     loss, reward = raw_loss + c, raw_reward - c
