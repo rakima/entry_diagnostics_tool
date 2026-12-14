@@ -83,6 +83,7 @@ class MT5Source:
         *,
         gateway=None,
         clock=None,
+        allow_partial=False,
     ):
         self.terminal = terminal
         self.identity = (expected_account, expected_server)
@@ -94,6 +95,7 @@ class MT5Source:
             raise ValueError("時計プロファイルの期間は連続している必要があります")
         self.rules = rules
         self.gateway = gateway
+        self.allow_partial = allow_partial
         self.clock = clock or (lambda: datetime.now(UTC))
 
     def read(self, symbol, config):
@@ -182,6 +184,9 @@ class MT5Source:
                 symbol, getattr(mt5, f"TIMEFRAME_{frame}"), 0, self.rules.warmup + 1
             )
             if rows is None or len(rows) < 2:
+                if self.allow_partial and frame != "M5":
+                    frames[frame] = ()
+                    continue
                 raise DataError(f"MT5の{frame}足データを取得できません")
             ordered = sorted(
                 (
@@ -190,7 +195,9 @@ class MT5Source:
                             int(row["time"]), self.periods, label=f"MT5 {frame}足"
                         ),
                         *(
-                            finite_price(row[key])
+                            float(row[key])
+                            if self.allow_partial
+                            else finite_price(row[key])
                             for key in ("open", "high", "low", "close")
                         ),
                     )
