@@ -5,8 +5,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from entry_diagnostics_tool.engine import diagnose, unavailable
+from entry_diagnostics_tool.engine import diagnose
 from entry_diagnostics_tool.gui import Dashboard
+from entry_diagnostics_tool.market_diagnosis import MarketSettings, diagnose_market
+from entry_diagnostics_tool.market_history import MarketHistory
+from entry_diagnostics_tool.market_service import MarketService, MarketUpdate
+from entry_diagnostics_tool.market_view import level_key, number
 from entry_diagnostics_tool.model import (
     Component,
     DataError,
@@ -23,8 +27,6 @@ from entry_diagnostics_tool.realtime_view import (
     meter_extent,
     radar_points,
 )
-from entry_diagnostics_tool.service import DiagnosticService, Update
-from entry_diagnostics_tool.storage import History
 
 AT = datetime(2026, 12, 10, 12, 30, tzinfo=UTC)
 CAPS = (20, 20, 15, 25, 20)
@@ -124,107 +126,113 @@ def test_engine_baseline_scores_and_trade_levels(market, settings):
     assert sell.targets[0].rr == pytest.approx(2.2782294683250015)
 
 
-def test_realtime_canvas_and_details_stay_synchronized(
-    tk_root, display_sample, monkeypatch
+def test_market_view_and_candidate_correspondence(
+    tk_root, market, settings, monkeypatch
 ):
-    errors = []
-    monkeypatch.setattr(
-        tk_root._root(),
-        "report_callback_exception",
-        lambda *args: errors.append(args[1]),
-    )
     service = SimpleNamespace(update=lambda *_args, **_kwargs: None)
     view = Dashboard(tk_root, service)
     monkeypatch.setattr(view, "refresh", lambda _manual: None)
     tk_root.update()
-    max_width, max_height = tk_root.maxsize()
-    assert tk_root.winfo_width() == min(1440, max_width)
-    assert tk_root.winfo_height() == min(960, max_height)
-    assert view.tabs.tab(0, "text") == "リアルタイム診断"
-    assert view.tabs.tab(1, "text") == "診断詳細"
-    assert view.tabs.tab(2, "text") == "設定"
-    assert view.realtime.meters["BUY"].itemcget("score_value", "text") == "―"
-    assert "データ未取得" in view.summary.get()
-    view.render_update(Update(display_sample, 7, None))
+    assert [view.tabs.tab(index, "text") for index in range(3)] == [
+        "市場診断",
+        "診断詳細",
+        "設定",
+    ]
+    from entry_diagnostics_tool import engine
+
+    monkeypatch.setattr(
+        engine, "diagnose", lambda *_: pytest.fail("legacy scoring invoked")
+    )
+    sample = market(0)
+    result = diagnose_market(
+        sample, MarketSettings.from_settings(settings, sample.symbol)
+    )
+    view.render_update(
+        MarketUpdate(sample.source, sample.symbol, sample.at, result, history_id=7)
+    )
     tk_root.update()
-    buy, sell = (view.realtime.meters[side] for side in ("BUY", "SELL"))
-    assert buy.itemcget("score_value", "text") == "50 / 100"
-    assert float(buy.itemcget("score_arc", "extent")) == -90
-    assert sell.itemcget("score_value", "text") == "100 / 100"
-    assert abs(float(sell.itemcget("score_arc", "extent"))) == 180
-    assert view.realtime.cells["BUY", 0].get() == "17/20"
-    assert "RR 2.00" in view.realtime.levels["BUY"].get()
-    assert "TP ―" in view.realtime.levels["SELL"].get()
-    assert "足間隔の空き" in view.realtime.warnings.get()
-    assert "履歴 #7" in view.summary.get()
-    details = view.views[0].get("1.0", "end")
-    for text in (
-        "50 / 100",
-        "ATR=1.70",
-        "RR 2.00",
-        "途中の支持抵抗帯",
-        "BUYの注意事項",
-    ):
-        assert text in details
-    radar = view.realtime.radar
-    for mode, sides in (
-        ("BUYのみ", {"BUY"}),
-        ("SELLのみ", {"SELL"}),
-        ("重ね合わせ", {"BUY", "SELL"}),
-    ):
-        view.realtime.mode.set(mode)
-        view.realtime.update_radar()
-        assert set(radar.series) == sides
-        assert {side for side in ("BUY", "SELL") if radar.find_withtag(side)} == sides
-    zero_buy = replace(display_sample.buy, score=0, grade="根拠が弱い")
-    view.render_update(Update(replace(display_sample, buy=zero_buy), 8, None))
-    assert buy.itemcget("score_value", "text") == "0 / 100"
-    assert not buy.find_withtag("score_arc")
-    assert sell.itemcget("score_value", "text") == "100 / 100"
-    assert not errors
+    assert "直近保存 #7" in view.summary.get()
+    assert "Bid" in view.realtime.prices.get()
+    assert "計算規則 1" in view.detail.get("1.0", "end")
+    assert not hasattr(view.realtime, "meters")
+    panel = next(
+        panel for panel in view.realtime.panels.values() if panel.direction.pairs
+    )
+    stop = panel.selectors["SL"]
+    target = panel.selectors["TP"]
+    stop.current(len(panel.options["SL"]) - 1)
+    panel.choose("SL")
+    target.current(len(panel.options["TP"]) - 1)
+    panel.choose("TP")
+    stop_id = panel.options["SL"][stop.current()].id
+    target_id = panel.options["TP"][target.current()].id
+    expected = next(
+        pair.payoff
+        for pair in panel.direction.pairs
+        if (pair.stop_id, pair.target_id) == (stop_id, target_id)
+    )
+    assert f"RR {number(expected.rr)}" in panel.output.get()
+
+    key = panel.keys["SL"]
+    updated = replace(
+        panel.direction,
+        stops=tuple(
+            replace(level, id=f"new-{level.id}") for level in panel.direction.stops
+        ),
+    )
+    panel.show(updated, result.bands, result.costs.extra_cost)
+    assert panel.keys["SL"] == key and stop.get().startswith("new-")
+    changed = replace(
+        updated,
+        stops=tuple(
+            level for level in updated.stops if level_key(level, result.bands) != key
+        ),
+    )
+    panel.show(changed, result.bands, result.costs.extra_cost)
+    assert stop.get() == "" and "選択し直してください" in panel.notice.get()
+    assert "RR ―" in panel.output.get()
     view.executor.shutdown(wait=True)
 
 
 @pytest.mark.parametrize("scale", [1.33, 1.75, 2.0])
 def test_window_resizes_and_displays_fetch_failure(
-    tk_root, display_sample, monkeypatch, scale
+    tk_root, market, settings, monkeypatch, scale
 ):
-    errors = []
-    monkeypatch.setattr(
-        tk_root._root(),
-        "report_callback_exception",
-        lambda *args: errors.append(args[1]),
-    )
     tk_root.tk.call("tk", "scaling", scale)
     service = SimpleNamespace(update=lambda *_args, **_kwargs: None)
     view = Dashboard(tk_root, service)
     monkeypatch.setattr(view, "refresh", lambda _manual: None)
-    view.render_update(Update(display_sample, 7, None))
+    sample = market()
+    result = diagnose_market(
+        sample, MarketSettings.from_settings(settings, sample.symbol)
+    )
+    update = MarketUpdate(sample.source, sample.symbol, sample.at, result)
+    view.render_update(update)
     for size in ("1110x820", "720x475"):
         tk_root.geometry(size)
         tk_root.update()
-        radar = view.realtime.radar
-        assert len(radar.find_withtag("axis_label")) == 5
-        for label in radar.find_withtag("axis_label"):
-            left, top, right, bottom = radar.bbox(label)
-            assert 0 <= left < right <= radar.winfo_width()
-            assert 0 <= top < bottom <= radar.winfo_height()
-        view.realtime.canvas.yview_moveto(1)
-        assert view.realtime.canvas.yview()[1] == 1
-        view.realtime.canvas.yview_moveto(0)
-    failure = unavailable(
-        "USTEC", "US100", "mt5", AT + timedelta(seconds=5), "MT5接続に失敗"
+        canvas = view.realtime.canvas
+        canvas.yview_moveto(0.25)
+        start = canvas.yview()[0]
+        view.render_update(update)
+        tk_root.update()
+        assert canvas.yview()[0] == pytest.approx(start, abs=0.015)
+        canvas.yview_moveto(1)
+        assert canvas.yview()[1] == 1
+    failure = MarketUpdate(
+        sample.source,
+        sample.symbol,
+        sample.at + timedelta(seconds=5),
+        error="MT5接続に失敗",
     )
-    view.render_update(Update(failure, 8, None))
-    assert view.realtime.result is display_sample
-    assert "前回の診断" in view.update_notice.get()
-    assert "MT5接続に失敗" in view.realtime.warnings.get()
+    view.render_update(failure)
+    assert view.realtime.result is result
+    assert "現在値ではありません" in view.summary.get()
+    assert "MT5接続に失敗" in view.update_notice.get()
     view.clear_diagnosis("銘柄の診断を更新中")
-    view.render_update(Update(failure, 8, None))
-    assert view.realtime.meters["BUY"].itemcget("score_value", "text") == "―"
-    assert "診断不可" in view.summary.get()
+    view.render_update(failure)
+    assert view.realtime.result is None and "診断不可" in view.summary.get()
     assert "MT5接続に失敗" in view.logs.get("1.0", "end")
-    assert not errors
     view.executor.shutdown(wait=True)
 
 
@@ -238,7 +246,7 @@ def test_settings_form_saved_values_and_async_failure(
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     terminal = tmp_path / "terminal64.exe"
     terminal.touch()
-    history = History(tmp_path / "gui.sqlite3")
+    history = MarketHistory(tmp_path / "gui.sqlite3")
     clock = "2026-11-01T06:00:00Z,2027-03-14T07:00:00Z,7200"
     values = {
         "terminal": str(terminal),
@@ -259,7 +267,7 @@ def test_settings_form_saved_values_and_async_failure(
             thread_ids.append(threading.get_ident())
             raise DataError("MT5接続に失敗しました")
 
-    service = DiagnosticService(BrokenMT5(), settings, history, clock=lambda: AT)
+    service = MarketService(BrokenMT5(), settings, history, clock=lambda: AT)
     view = Dashboard(tk_root, service, settings=settings, history=history)
     try:
         view.configure_connection()

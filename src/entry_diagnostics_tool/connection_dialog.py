@@ -5,6 +5,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from .connection_preferences import load_preferences, preferences_path, save_preferences
 from .csv_source import timestamp
+from .market_service import MarketService
 from .mt5_source import ClockPeriod, MT5Source
 from .service import DiagnosticService
 
@@ -27,7 +28,9 @@ def clock_periods(text):
     return tuple(periods)
 
 
-def connection_service(values, clock_text, settings, history):
+def connection_service(
+    values, clock_text, settings, history, *, factory=DiagnosticService
+):
     terminal = Path(values["terminal"]).expanduser()
     if terminal.name.lower() != "terminal64.exe" or not terminal.is_file():
         raise ValueError("対象の terminal64.exe を選んでください。")
@@ -52,19 +55,22 @@ def connection_service(values, clock_text, settings, history):
         server,
         clock_periods(clock_text),
         settings.rules,
+        allow_partial=factory is MarketService,
     )
-    return DiagnosticService(source, replace(settings, symbols=symbols), history)
+    return factory(source, replace(settings, symbols=symbols), history)
 
 
-def saved_connection_service(path, settings, history):
+def saved_connection_service(path, settings, history, *, factory=DiagnosticService):
     saved = load_preferences(path)
     if not saved:
         return None
-    return connection_service(saved, saved["clock"], settings, history)
+    return connection_service(saved, saved["clock"], settings, history, factory=factory)
 
 
 class ConnectionForm(ttk.Frame):
-    def __init__(self, parent, settings, history, on_connect):
+    def __init__(
+        self, parent, settings, history, on_connect, *, factory=DiagnosticService
+    ):
         super().__init__(parent, padding=16)
         path = preferences_path()
         try:
@@ -122,7 +128,9 @@ class ConnectionForm(ttk.Frame):
             values = {key: value.get() for key, value in self.values.items()}
             clock = self.clock.get("1.0", "end")
             try:
-                service = connection_service(values, clock, settings, history)
+                service = connection_service(
+                    values, clock, settings, history, factory=factory
+                )
             except (OSError, ValueError) as error:
                 self.error.set(
                     str(error)
