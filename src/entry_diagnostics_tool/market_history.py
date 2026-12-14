@@ -13,6 +13,10 @@ SCHEMA_VERSION = 1
 DEFAULT_PATH = Path("runtime/market_diagnostics.sqlite3")
 
 
+class SnapshotStorageError(ValueError):
+    pass
+
+
 class MarketHistory:
     def __init__(self, path: Path = DEFAULT_PATH):
         self.path = Path(path)
@@ -50,9 +54,14 @@ class MarketHistory:
     def save(self, snapshot: Snapshot, settings: MarketSettings) -> int:
         result = diagnose_market(snapshot, settings)
         market = asdict(snapshot)
-        bars_payload = serialize(market.pop("bars"))
-        bars_hash = fingerprint(bars_payload)
-        market["bars_hash"] = bars_hash
+        try:
+            bars_payload = serialize(market.pop("bars"))
+            market["bars_hash"] = fingerprint(bars_payload)
+            market_payload = serialize(market)
+        except (TypeError, ValueError) as error:
+            raise SnapshotStorageError(
+                "Snapshot cannot be serialized as strict JSON"
+            ) from error
         return self._save(
             snapshot.at,
             snapshot.quote.time,
@@ -61,7 +70,7 @@ class MarketHistory:
             settings,
             serialize(asdict(result)),
             bars_payload,
-            serialize(market),
+            market_payload,
         )
 
     def save_failure(

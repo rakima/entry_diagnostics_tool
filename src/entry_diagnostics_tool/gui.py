@@ -1,9 +1,12 @@
 import argparse
 import logging
 import os
+import sqlite3
 import tkinter as tk
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict
+from datetime import UTC, datetime
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from tkinter import ttk
@@ -13,10 +16,12 @@ from .config import load_settings
 from .connection_dialog import ConnectionForm, saved_connection_service
 from .connection_preferences import preferences_path
 from .csv_source import CSVSource, timestamp
+from .market_history import DEFAULT_PATH, MarketHistory
+from .market_service import MarketService, MarketUpdate
+from .market_view import STATE, MarketView, detail_text, flexible_label, reason_text
 from .mt5_source import ClockPeriod, MT5Source
-from .realtime_view import STATUS, RealtimeView, ScrollPane, price, ratio
-from .service import DiagnosticService
-from .storage import History
+from .realtime_view import STATUS, ScrollPane, price, ratio
+from .storage import History, serialize
 
 JST = ZoneInfo("Asia/Tokyo")
 
@@ -71,9 +76,9 @@ class Dashboard:
         self.generation = 0
         self.settings = settings
         self.history = history
-        self.has_diagnosis = False
+        self.displayed = None
         self.active_warnings = set()
-        root.title("MT5 エントリー診断")
+        root.title("市場診断  |  MT5 / CSV")
         max_width, max_height = root.maxsize()
         root.geometry(f"{min(1440, max_width)}x{min(960, max_height)}")
         root.minsize(720, 475)
@@ -107,14 +112,16 @@ class Dashboard:
             else "データ未取得  MT5接続設定を入力してください"
         )
         self.update_notice = tk.StringVar()
-        ttk.Label(root, textvariable=self.update_notice, padding=(12, 0)).pack(fill="x")
-        ttk.Label(root, textvariable=self.summary, padding=(12, 0, 12, 8)).pack(
+        flexible_label(
+            root, textvariable=self.update_notice, padding=(12, 2), foreground="#8a4412"
+        ).pack(fill="x")
+        flexible_label(root, textvariable=self.summary, padding=(12, 0, 12, 8)).pack(
             fill="x"
         )
         self.tabs = ttk.Notebook(root)
         self.tabs.pack(fill="both", expand=True, padx=12, pady=(0, 12))
-        self.realtime = RealtimeView(self.tabs)
-        self.tabs.add(self.realtime, text="リアルタイム診断")
+        self.realtime = MarketView(self.tabs)
+        self.tabs.add(self.realtime, text="市場診断")
         details = ttk.Frame(self.tabs)
         self.tabs.add(details, text="診断詳細")
         self.settings_tab = ScrollPane(self.tabs)
@@ -122,23 +129,28 @@ class Dashboard:
         self.connection_form = None
         if settings is not None:
             self.connection_form = ConnectionForm(
-                self.settings_tab.content, settings, history, self.activate_connection
+                self.settings_tab.content,
+                settings,
+                history,
+                self.activate_connection,
+                factory=MarketService,
             )
             self.connection_form.pack(fill="x")
-        panes = ttk.Panedwindow(details, orient="horizontal")
-        panes.pack(fill="both", expand=True, padx=12, pady=(0, 12))
-        self.views = []
-        for name in ("BUY", "SELL"):
-            pane = ttk.LabelFrame(panes, text=name, padding=8)
-            view = tk.Text(
-                pane, width=45, wrap="word", state="disabled", padx=6, pady=6
-            )
-            scroll = ttk.Scrollbar(pane, orient="vertical", command=view.yview)
-            view.configure(yscrollcommand=scroll.set)
-            scroll.pack(side="right", fill="y")
-            view.pack(fill="both", expand=True)
-            panes.add(pane, weight=1)
-            self.views.append(view)
+        pane = ttk.Frame(details, padding=(8, 8))
+        pane.pack(fill="both", expand=True)
+        self.detail = tk.Text(
+            pane,
+            width=40,
+            wrap="word",
+            state="disabled",
+            padx=10,
+            pady=8,
+            font="TkDefaultFont",
+        )
+        scroll = ttk.Scrollbar(pane, orient="vertical", command=self.detail.yview)
+        self.detail.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        self.detail.pack(fill="both", expand=True)
         log_frame = ttk.LabelFrame(details, text="更新ログ", padding=6)
         log_frame.pack(fill="x", padx=12, pady=(0, 12))
         self.logs = tk.Text(log_frame, height=6, wrap="word", state="disabled")
@@ -183,14 +195,13 @@ class Dashboard:
         self.refresh(True)
 
     def clear_diagnosis(self, message):
-        self.has_diagnosis = False
+        self.displayed = None
         self.active_warnings.clear()
         self.update_notice.set("")
         self.summary.set(f"データ未取得  {message}")
-        self.realtime.show(None, ())
+        self.realtime.show(None)
         self.realtime.canvas.yview_moveto(0)
-        for view in self.views:
-            self.set_text(view, "")
+        self.set_text(self.detail, "")
 
     def poll(self):
         self.refresh(False)
@@ -199,7 +210,7 @@ class Dashboard:
     def start_saved_connection(self):
         try:
             service = saved_connection_service(
-                preferences_path(), self.settings, self.history
+                preferences_path(), self.settings, self.history, factory=MarketService
             )
         except (OSError, ValueError):
             self.configure_connection()
@@ -214,6 +225,7 @@ class Dashboard:
         self.tabs.select(self.settings_tab)
 
     def activate_connection(self, service):
+        self.generation += 1
         self.service = service
         self.tabs.select(0)
         self.clear_diagnosis("MT5に接続して診断中")
@@ -222,9 +234,11 @@ class Dashboard:
     def refresh(self, manual):
         if self.service is None or self.pending is not None:
             return
-        symbol = "JP225" if self.symbol.get() == "JP225" else "USTEC"
+        symbol = self.selected_symbol()
         self.pending = self.executor.submit(self.service.update, symbol, manual=manual)
         self.button.state(["disabled"])
+        if self.displayed is None:
+            self.summary.set("データ未取得  接続・取得を確認中")
         if self.connection_form is not None:
             self.connection_form.connect_button.state(["disabled"])
         self.root.after(50, self.finish, self.generation)
@@ -245,68 +259,91 @@ class Dashboard:
             logging.getLogger(__name__).error(
                 "診断更新失敗 type=%s", type(error).__name__
             )
-            reason = "診断更新に失敗しました。実行ログを確認してください"
-            self.append_log(reason)
-            if self.has_diagnosis:
-                self.update_notice.set(f"{reason}。以下は前回の診断です")
-            else:
-                self.summary.set(reason)
-            self.realtime.show_warnings((reason,))
-            return
-        update = completed.result()
-        if update is not None:
-            self.render_update(update)
+            self.render_update(
+                MarketUpdate(
+                    self.service.source.name,
+                    self.selected_symbol(),
+                    datetime.now(UTC),
+                    error="診断更新に失敗しました。実行ログを確認してください",
+                )
+            )
+        else:
+            update = completed.result()
+            if update is not None:
+                self.render_update(update)
+
+    def selected_symbol(self):
+        return "JP225" if self.symbol.get() == "JP225" else "USTEC"
 
     def render_update(self, update):
         result = update.result
-        warnings = list(result.warnings)
-        for direction in (result.buy, result.sell):
-            warnings.extend(
-                f"{direction.side}  {warning}"
-                for warning in direction.warnings
-                if warning not in result.warnings
-            )
-        if update.storage_warning:
-            warnings.append(update.storage_warning)
-        for warning in dict.fromkeys(warnings):
-            if warning not in self.active_warnings:
+        warnings = list(result.availability.reasons if result else ())
+        messages = [reason_text((warning,)) for warning in warnings]
+        failure = update.error
+        if result is not None and result.quote is None:
+            failure = reason_text(result.quote_state.reasons) or "気配値がありません"
+        messages.extend(
+            message for message in (failure, update.storage_warning) if message
+        )
+        fresh = set(messages)
+        for message in dict.fromkeys(messages):
+            if message not in self.active_warnings:
                 self.append_log(
-                    f"{local_time(result.at)}  {result.broker_symbol}  {warning}"
+                    f"{local_time(update.updated_at)}  {update.symbol}  {message}"
                 )
-        self.active_warnings = set(warnings)
-        has_details = bool(result.buy.components or result.sell.components)
-        if self.has_diagnosis and not has_details:
+        self.active_warnings = fresh
+        source = update.source.upper()
+        updated = local_time(update.updated_at)
+        warnings_text = update.storage_warning or ""
+        if failure:
+            previous = self.displayed
             self.update_notice.set(
-                f"最新の診断不可 {local_time(result.at)}  前回の診断を表示中"
+                f"最新の取得・診断失敗  {updated}  {failure}"
+                + (f"\n{warnings_text}" if warnings_text else "")
             )
-            self.realtime.show_warnings(warnings)
+            if (
+                previous is not None
+                and previous.symbol == update.symbol
+                and previous.source == update.source
+            ):
+                self.realtime.mark_previous()
+                self.summary.set(
+                    f"{previous.broker_symbol}  {source}  診断不可｜前回結果（現在値ではありません）\n"
+                    f"前回診断 {local_time(previous.as_of)}  気配 {local_time(previous.quote.time)}"
+                )
+            else:
+                self.realtime.show(None)
+                self.set_text(self.detail, "")
+                self.displayed = None
+                self.summary.set(
+                    f"{update.symbol}  {source}  診断不可｜利用できる前回結果なし"
+                )
             return
-        self.has_diagnosis = has_details
-        self.update_notice.set(
-            "参考診断  最終気配の時点で評価した結果です" if result.reference else ""
+        self.displayed = result
+        self.update_notice.set(warnings_text)
+        age = (
+            update.updated_at - result.quote.time
+            if update.source == "mt5"
+            else result.evaluated_at - result.quote.time
         )
-        quote = result.quote
-        current = (
-            f"Bid {price(quote.bid)} / Ask {price(quote.ask)}"
-            if quote
-            else "気配値なし"
-        )
-        bars = " | ".join(
-            f"{frame} {local_time(instant)}"
-            for frame, instant in result.closed_at.items()
-        )
+        if result.reference:
+            basis = f"参考時点 {local_time(result.as_of)}"
+        elif update.source == "csv":
+            basis = f"CSV評価時点 {local_time(result.as_of)}"
+        else:
+            basis = "取得時の気配"
         history = (
-            f"履歴 #{update.record_id}"
-            if update.record_id is not None
+            f"直近保存 #{update.history_id}"
+            if update.history_id is not None
             else "履歴未保存"
         )
+        connection = "MT5照合済み" if update.source == "mt5" else "ファイル取得済み"
         self.summary.set(
-            f"{result.broker_symbol}  {current}  {STATUS[result.status]}  {history}\n"
-            f"診断 {local_time(result.at)}    確定足 {bars or '―'}"
+            f"{result.broker_symbol}  {source}  {connection}  {STATE[result.availability.state]}  ／  {basis}\n"
+            f"最新更新 {updated}  ／  気配 {local_time(result.quote.time)}  経過 {age.total_seconds():+.1f}秒  ／  {history}"
         )
-        for view, direction in zip(self.views, (result.buy, result.sell)):
-            self.set_text(view, direction_text(direction))
-        self.realtime.show(result, warnings)
+        self.realtime.show(result)
+        self.set_text(self.detail, detail_text(result))
 
     def close(self):
         self.executor.shutdown(wait=False, cancel_futures=True)
@@ -328,7 +365,14 @@ def source_from_args(args, settings):
     server = os.environ["ENTRY_DIAGNOSTICS_MT5_SERVER"]
     if not args.terminal.is_file() or account <= 0 or not server.strip():
         raise ValueError("端末または照合設定が不正です")
-    return MT5Source(args.terminal.resolve(), account, server, periods, settings.rules)
+    return MT5Source(
+        args.terminal.resolve(),
+        account,
+        server,
+        periods,
+        settings.rules,
+        allow_partial=True,
+    )
 
 
 def main():
@@ -338,16 +382,42 @@ def main():
     source.add_argument("--terminal", type=Path)
     parser.add_argument("--clock-profile", type=Path)
     parser.add_argument("--config", type=Path)
-    parser.add_argument("--db", type=Path, default=Path("runtime/diagnostics.sqlite3"))
+    parser.add_argument(
+        "--db",
+        type=Path,
+        default=Path("runtime/diagnostics.sqlite3"),
+        help="旧採点履歴DB（--replay 用）",
+    )
+    parser.add_argument(
+        "--replay",
+        type=int,
+        metavar="ID",
+        help="旧採点履歴をオフラインで再計算しJSON出力",
+    )
+    parser.add_argument(
+        "--market-db", type=Path, default=DEFAULT_PATH, help="客観診断履歴DB"
+    )
     args = parser.parse_args()
+    if args.replay is not None:
+        if args.csv or args.terminal or not args.db.is_file():
+            parser.error(
+                "--replay には既存の旧DBを指定してください。価格取得とは併用できません"
+            )
+        try:
+            print(serialize(asdict(History(args.db).replay(args.replay))))
+        except (OSError, ValueError, sqlite3.Error) as error:
+            parser.error(f"旧履歴の再計算に失敗しました（{type(error).__name__}）")
+        return
+    if args.market_db.resolve() == args.db.resolve():
+        parser.error("旧DBと客観診断DBに別のパスを指定してください")
     if args.terminal and not args.clock_profile:
         parser.error("MT5接続には --clock-profile が必要です")
     try:
         settings = load_settings(args.config)
         market = source_from_args(args, settings) if args.csv or args.terminal else None
-        args.db.parent.mkdir(parents=True, exist_ok=True)
+        args.market_db.parent.mkdir(parents=True, exist_ok=True)
         handler = RotatingFileHandler(
-            args.db.with_name("entry_diagnostics.log"),
+            args.market_db.with_name("entry_diagnostics.log"),
             maxBytes=1_000_000,
             backupCount=3,
             encoding="utf-8",
@@ -368,13 +438,13 @@ def main():
             1,
             "GUIを起動できません。PythonのTcl/TkとWindowsのデスクトップ環境を確認してください。\n",
         )
-    history = History(args.db)
+    history = MarketHistory(args.market_db)
     if market is None:
         Dashboard(root, settings=settings, history=history)
     else:
         Dashboard(
             root,
-            DiagnosticService(market, settings, history),
+            MarketService(market, settings, history),
             settings=settings,
             history=history,
         )
