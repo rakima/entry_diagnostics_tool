@@ -12,6 +12,7 @@ from pathlib import Path
 from tkinter import ttk
 from zoneinfo import ZoneInfo
 
+from .comparison_view import ComparisonView
 from .config import load_settings
 from .connection_dialog import ConnectionForm, saved_connection_service
 from .connection_preferences import preferences_path
@@ -134,6 +135,8 @@ class Dashboard:
         self.tabs.add(details, text="診断詳細")
         self.simulator = SimulatorView(self.tabs, self.selected_reference_levels)
         self.tabs.add(self.simulator, text="シミュレーター")
+        self.comparison = ComparisonView(self.tabs, self.import_comparison)
+        self.tabs.add(self.comparison, text="参考条件比較")
         self.simulator.set_market(self.input_scope(), None)
         self.settings_tab = ScrollPane(self.tabs)
         self.tabs.add(self.settings_tab, text="設定")
@@ -206,6 +209,7 @@ class Dashboard:
     def clear_diagnosis(self, message):
         self.displayed = None
         self.simulator.set_market(self.input_scope(), None)
+        self.comparison.show(self.input_scope(), None)
         self.active_warnings.clear()
         self.update_notice.set("")
         self.summary.set(f"データ未取得  {message}")
@@ -290,6 +294,10 @@ class Dashboard:
     def input_scope(self):
         return InputScope(self.selected_symbol(), self.connection_generation)
 
+    def import_comparison(self, result, side, row):
+        if self.simulator.import_pair(result, side, row.stop, row.target):
+            self.tabs.select(self.simulator)
+
     def selected_reference_levels(self, side, result):
         if self.realtime.result is result:
             return self.realtime.panels[side].selected_levels()
@@ -317,6 +325,7 @@ class Dashboard:
         warnings_text = update.storage_warning or ""
         if failure:
             self.simulator.set_market(self.input_scope(), None)
+            self.comparison.show(self.input_scope(), None)
             previous = self.displayed
             self.update_notice.set(
                 f"最新の取得・診断失敗  {updated}  {failure}"
@@ -368,6 +377,7 @@ class Dashboard:
         self.realtime.show(result)
         self.chart.show(result, update.charts)
         self.simulator.set_market(self.input_scope(), result)
+        self.comparison.show(self.input_scope(), result)
         self.set_text(self.detail, detail_text(result))
 
     def close(self):

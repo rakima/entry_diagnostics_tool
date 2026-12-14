@@ -258,14 +258,23 @@ class SimulatorView(ScrollPane):
                 + (f" {reason_text(direction.reasons)}" if direction.reasons else "")
             )
             return
+        self.import_pair(result, side, selected["SL"], selected["TP"])
+
+    def import_pair(self, result, side, stop, target):
+        mode = import_mode(result, self.clock()) if result is self.latest else None
+        if mode is None:
+            self.notice.set("取り込める最新結果がありません。")
+            return False
+        direction = next(item for item in result.directions if item.side == side)
         if direction.entry is None:
             self.notice.set("選択方向の入口価格を取得できません。")
-            return
+            return False
         self.set_provenance(mode, result)
+        self.side.set(side)
         values = (
             direction.entry,
-            selected["SL"].exit_price,
-            selected["TP"].exit_price,
+            stop.exit_price,
+            target.exit_price,
             result.costs.extra_cost,
         )
         for field, value in zip(FIELDS, values):
@@ -273,6 +282,7 @@ class SimulatorView(ScrollPane):
             self.field_origins[field] = ("参考条件", self.provenance)
         self.show_origin()
         self.notice.set(f"{side}の入口・SL・TP・追加往復コストを一括で取り込みました。")
+        return True
 
     def set_provenance(self, mode, result):
         self.input_scope = self.scope
